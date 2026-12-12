@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Secrets and personal state (never committed)
+catalog.json
+health.json
+*.log
+*.key
+.env
+.env.*
+
+# Local installs and builds
+dist/
+build/
+*.zip
+.DS_Store

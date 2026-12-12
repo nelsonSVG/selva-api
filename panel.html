@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Selva API</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=IBM+Plex+Sans:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="grain" aria-hidden="true"></div>
+  <div class="shell">
+    <aside class="rail">
+      <a class="mark" href="#" aria-label="Selva API">
+        <span class="mark-glyph">S</span>
+        <span class="mark-text"><strong>Selva API</strong><em>consola del equipo</em></span>
+      </a>
+
+      <nav class="rail-nav" aria-label="Secciones">
+        <button type="button" class="rail-link active" data-view="connection">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v4M15 3v4M7 7h10v4a5 5 0 0 1-10 0V7ZM12 16v5"/></svg>
+          <span>Conexión</span>
+        </button>
+        <button type="button" class="rail-link" data-view="providers">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg>
+          <span>Proveedores</span>
+        </button>
+        <button type="button" class="rail-link" data-view="discover">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span>Descubrir</span>
+        </button>
+        <button type="button" class="rail-link" data-view="models">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></svg>
+          <span>Modelos</span>
+        </button>
+      </nav>
+
+      <div class="rail-foot">
+        <div class="pulse-status" id="status"><i></i><span>Conectando</span></div>
+        <p>Uso interno de SVG Visual.</p>
+      </div>
+    </aside>
+
+    <main>
+      <section id="view-connection" class="view">
+        <header class="page-head">
+          <h1>Un punto de entrada.<br>Todos tus modelos.</h1>
+          <p class="lede">Los agentes hablan con Selva. Selva elige el proveedor. No vuelves a tocar una configuración por cada herramienta.</p>
+        </header>
+
+        <div class="wire">
+          <div class="wire-row">
+            <span class="wire-label">Endpoint</span>
+            <code id="base-url">http://127.0.0.1:8768/v1</code>
+            <button class="ghost" type="button" data-copy="base-url">Copiar</button>
+          </div>
+          <div class="wire-row">
+            <span class="wire-label">API key</span>
+            <code id="token-mask" class="masked">sk-selva-••••••••••••••••</code>
+            <button class="solid" type="button" id="copy-token">Copiar clave</button>
+          </div>
+          <p class="wire-note">En cada agente elige «OpenAI compatible», pega el endpoint y la clave. Los modelos aparecen solos.</p>
+        </div>
+
+        <section class="block" aria-labelledby="agents-title">
+          <div class="block-head">
+            <h2 id="agents-title">Agentes</h2>
+            <button class="ghost" type="button" id="connect-agents">Conectar todos</button>
+          </div>
+          <div id="agents" class="agents"></div>
+        </section>
+      </section>
+
+      <section id="view-providers" class="view" hidden>
+        <header class="page-head">
+          <h1>Proveedores</h1>
+          <p class="lede">Pega cada clave una vez. Se guarda en el Llavero de macOS, nunca en un archivo.</p>
+        </header>
+        <div class="block-head tight">
+          <span class="count" id="provider-count"></span>
+          <button class="solid" type="button" id="toggle-add">Añadir proveedor</button>
+        </div>
+
+        <div id="providers" class="providers"></div>
+      </section>
+
+      <section id="view-discover" class="view" hidden>
+        <header class="page-head">
+          <h1>Descubrir gratuitos</h1>
+          <p class="lede">Revisa catálogos oficiales. Nada entra sin que lo apruebes.</p>
+        </header>
+        <div class="block-head tight">
+          <span class="count" id="discover-count"></span>
+          <button class="solid" type="button" id="run-discover">Buscar ahora</button>
+        </div>
+        <div id="discover-results" class="results"><p class="empty">Pulsa Buscar ahora para leer los catálogos.</p></div>
+        <section class="block">
+          <h2>Fuentes</h2>
+          <ul id="sources" class="sources"></ul>
+        </section>
+      </section>
+
+      <section id="view-models" class="view" hidden>
+        <header class="page-head">
+          <h1>Modelos</h1>
+          <p class="lede">El estado se comprueba con una petición mínima. Lo que falla se apaga.</p>
+        </header>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Modelo</th><th>Proveedor</th><th>Contexto</th><th>Estado</th></tr></thead>
+            <tbody id="models"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="provider-modal" class="modal" aria-labelledby="modal-title">
+    <form method="dialog" class="modal-card" id="provider-form">
+      <header class="modal-head">
+        <div>
+          <h2 id="modal-title">Añadir proveedor</h2>
+          <p>Un endpoint compatible con OpenAI. Los modelos entran como candidatos.</p>
+        </div>
+        <button class="icon-x" type="button" id="modal-close" aria-label="Cerrar">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <div class="modal-body">
+        <div class="preset-row" id="preset-row" role="group" aria-label="Proveedores conocidos"></div>
+        <div class="preview-logo"><img id="modal-logo" alt="" src="/logo/openai.svg"><span id="modal-logo-name">Proveedor</span></div>
+        <div class="pair">
+          <label>Identificador<input id="new-id" placeholder="mistral" required autocomplete="off"></label>
+          <label>Nombre<input id="new-name" placeholder="Mistral" required autocomplete="off"></label>
+        </div>
+        <label>URL base HTTPS<input id="new-base" placeholder="https://api.ejemplo.com/v1" required autocomplete="off"></label>
+        <div class="detect-row">
+          <label class="key-like">API key del proveedor, solo para detectar modelos
+            <input id="new-token" placeholder="Pega la clave temporalmente" autocomplete="off">
+          </label>
+          <button class="ghost" type="button" id="detect-models">Detectar modelos</button>
+        </div>
+        <div id="detect-status" class="detect-status" role="status"></div>
+        <div id="detected" class="detected" hidden></div>
+        <label>Modelos, uno por línea: <code>id | nombre | contexto</code>
+          <textarea id="new-models" rows="4" placeholder="modelo-grande | Modelo Grande | 1048576" spellcheck="false"></textarea>
+        </label>
+        <p class="field-hint">El contexto acepta <code>1048576</code>, <code>1M</code> o <code>262K</code>. Si no lo sabes, déjalo vacío.</p>
+      </div>
+      <footer class="modal-foot">
+        <button class="ghost" type="button" id="modal-cancel">Cancelar</button>
+        <button class="solid" type="submit" id="modal-save">Guardar proveedor</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
