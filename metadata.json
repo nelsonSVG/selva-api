@@ -1,0 +1,6 @@
+{
+  "name": "Selva API Gateway",
+  "description": "Gateway local compatible con OpenAI para conectar agentes de desarrollo a múltiples proveedores y modelos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

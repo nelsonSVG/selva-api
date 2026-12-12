@@ -1,80 +1,89 @@
-# Selva API
+# Selva API Gateway
 
-Gateway local de modelos para el equipo de SVG Visual. Una sola URL y una sola
-clave para todos los agentes: OpenCode, KiloCode, ZCode, DeepSeek Harness y
-cualquier cliente compatible con OpenAI.
+Gateway local de modelos para el equipo **SELVA**. Una sola URL (`http://127.0.0.1:8768/v1` para OpenAI y `http://127.0.0.1:8768` para Anthropic/Claude Code) y una sola clave para conectar OpenCode, KiloCode, ZCode, DeepSeek Harness, Codex CLI, Claude Code y Antigravity con rotación de claves gratuitas y failover automático.
 
-- Endpoint: `http://127.0.0.1:8768/v1`
-- Panel: `http://127.0.0.1:8768`
-- Solo escucha en loopback.
-- Las claves de proveedor viven en el Llavero de macOS.
+- **Endpoint OpenAI**: `http://127.0.0.1:8768/v1`
+- **Endpoint Anthropic (Claude Code)**: `http://127.0.0.1:8768/v1/messages`
+- **Panel de control**: `http://127.0.0.1:8768`
+- **Solo loopback**: escucha únicamente en `127.0.0.1`.
+- **Almacenamiento seguro**: Llavero de macOS (`security`) o almacén local `0600` en Linux y Windows, con soporte para múltiples claves de respaldo por proveedor.
 
-## Cómo funciona
+## Proveedores incluidos
 
-```
-Agentes  ->  Selva API  ->  Proveedor gratuito
-```
+- **Catálogo inicial gratuito ($0 / sin saldo requerido)**: **OpenCode Zen**, **OpenRouter (`:free`)**, **Groq**, **Google AI Studio (Gemini)**, **CheaperInference**, **RunComputer**, **Cloudflare Workers AI**, **Fortytwo**, **Hugging Face** y **NVIDIA NIM**.
+- **Descubribles en 1 clic**: **Cerebras Inference**, **SambaNova Cloud**, **GitHub Models**, **Cohere** y **Mistral** (separado para verificar cuota/saldo según cuenta).
+- **Opcionales de pago y personalizados**: **OpenAI**, **Anthropic**, **DeepSeek Direct**, **Moonshot / Kimi**, **Z.ai / GLM**, **Together AI** o cualquier endpoint HTTPS compatible con OpenAI.
 
-Los agentes hablan con Selva. Selva resuelve a qué proveedor y modelo enviar cada
-petición. Añadir un proveedor nuevo no obliga a reconfigurar cada agente.
+## Rutas inteligentes y failover (`selva/auto-*`)
 
-## Instalación
+- `selva/auto-agentic`: Programación agéntica y tool-calling (OpenCode, KiloCode, Claude Code, Codex).
+- `selva/auto-vibecoding`: Vibecoding e iteración UI rápida.
+- `selva/auto-reasoning`: Planificación y debugging (DeepSeek R1, Qwen3, Nemotron, Fortytwo).
+- `selva/auto-fast`: Mínima latencia para autocompletado y diffs pequeños.
+- `selva/auto-long`: Contexto largo de 1M–4M tokens.
+- `selva/auto`: Respaldo general entre todos los proveedores con clave activa.
+
+Por defecto, las rutas `selva/auto-*` se mantienen estrictamente en modelos **Gratis ($0)**. Si añades un proveedor de pago, puedes activar el fallback opcional desde **Guía y rutas** y aun así los modelos gratuitos siempre tendrán prioridad. Si un proveedor responde `429` o `503`, Selva rota a la siguiente clave de respaldo o al siguiente proveedor sano automáticamente.
+
+## Instalación en tu laptop o computador
+
+### macOS y Linux (desde GitHub)
 
 ```sh
+git clone https://github.com/svgvisual/selva-api.git
+cd selva-api
 sh install.sh
 ```
 
-Después abre `http://127.0.0.1:8768` y:
-
-1. En **Proveedores**, pega cada API key. Se guarda en el Llavero de macOS.
-2. En **Conexión**, copia la URL y la API key, y pulsa **Conectar todos**.
-3. En **Modelos**, usa **Comprobar** para verificar cada modelo.
-
-## Agentes
-
-En cualquier agente compatible con OpenAI:
-
-| Campo | Valor |
-|---|---|
-| URL base | `http://127.0.0.1:8768/v1` |
-| API key | el token que muestra el panel en Conexión |
-
-Los modelos del catálogo aparecen en el selector del agente.
-
-## Comandos útiles
+También puedes iniciarlo manualmente sin instalar servicio en segundo plano:
 
 ```sh
-launchctl kickstart -k "gui/$(id -u)/com.svgvisual.selva-api"   # reiniciar
-launchctl bootout "gui/$(id -u)/com.svgvisual.selva-api"        # detener
-tail -f "$HOME/.config/svgvisual/selva/data/selva-api.log"      # registro
+python3 server.py
 ```
+
+### Windows (PowerShell)
+
+```powershell
+git clone https://github.com/svgvisual/selva-api.git
+cd selva-api
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+### Desinstalar (macOS / Linux)
+
+```sh
+sh uninstall.sh
+```
+
+## Uso en 4 pasos
+
+Abre `http://127.0.0.1:8768`:
+
+1. **Proveedores**: pega la API key de cada proveedor gratuito (y claves de respaldo `+ Respaldo` para rotación automática), o añade proveedores opcionales de pago.
+2. **Descubrir y Revista IA**: ejecuta el **Agente de descubrimiento** para detectar nuevos modelos `-free` / `:free`, inspeccionar qué modelos ofrece cada proveedor gratuito y explorar lanzamientos open source, GitHub (ArtCraft, Graphite), GenAI/Marketing y canales de YouTube/Reddit/Gizmodo.
+3. **Equipo Local (8 GB / 16 GB)**: analiza automáticamente la RAM, CPU y GPU de tu laptop (o simula perfiles de 8 GB / 16 GB) para ver qué modelos open source corren en local vía Ollama, manteniendo siempre prioridad en APIs gratuitas en la nube.
+4. **Rutas y Guía / Modelos**: consulta qué ruta `selva/auto-*` conviene según el flujo, configura si permites respaldo de pago y verifica salud/latencia real.
+5. **Conexión**: pulsa **Conectar todos** para configurar OpenCode, KiloCode, ZCode, DeepSeek Harness, Codex CLI y Claude Code sin sobrescribir otras cuentas.
 
 ## Arquitectura
 
 | Archivo | Función |
 |---|---|
-| `server.py` | Servidor HTTP local, API compatible con OpenAI y panel |
-| `detect.py` | Detección de modelos gratuitos en el catálogo del proveedor |
-| `health.py` | Comprobación de salud por modelo |
-| `control.py` | Agentes, presets y validación de proveedores |
-| `keychain.py` | Claves en el Llavero de macOS |
-| `logos.py` | Marcas oficiales de proveedores y agentes |
-| `connect_agents.py` | Conecta OpenCode, Kilo, ZCode y DeepSeek Harness |
-| `panel.html`, `app.js`, `styles.css` | Interfaz |
-
-## Seguridad
-
-- Las claves nunca se escriben en JSON, logs ni argumentos de proceso.
-- El panel valida sesión local y cabecera anti-CSRF en cada acción.
-- El host y el origen se comprueban contra `127.0.0.1`.
-- `catalog.json` y `health.json` son estado local y están en `.gitignore`.
+| `server.py` | Servidor HTTP local, proxy `/v1/chat/completions` y `/v1/messages` con failover |
+| `routing.py` | Rutas virtuales `selva/auto-*` (prioridad APIs `$0`), guía de flujos y traductor Anthropic ↔ OpenAI |
+| `control.py` | Bootstrap/migración de catálogo (`v3`), estado de 7 agentes y validación |
+| `detect.py` | Detección de modelos en `/models` del proveedor, clasificación gratis/pago y soporte local Ollama/LM Studio |
+| `discover_radar.py` | Agente de descubrimiento multi-fuente y revista IA con portadas y fuentes curadas (YouTube, Reddit, Gizmodo, GitHub, Quora) |
+| `hardware.py` | Analizador de hardware (RAM, CPU, GPU/Apple Silicon) y recomendación de modelos open source para laptops |
+| `health.py` | Comprobación de salud, latencia y cooldowns por límite 429 |
+| `keychain.py` | Pool multi-clave en Llavero de macOS y almacén local `0600` multiplataforma |
+| `logos.py` | Marcas oficiales de proveedores, agentes y modelos + portadas editoriales |
+| `connect_agents.py` | Configura OpenCode, KiloCode, ZCode, DeepSeek Harness, Codex CLI y Claude Code |
+| `panel.html`, `app.js`, `styles.css` | Interfaz web con tema claro/oscuro y barra lateral colapsable y redimensionable |
+| `install.sh`, `install.ps1`, `uninstall.sh` | Instaladores multiplataforma |
 
 ## Pruebas
 
 ```sh
 python3 -m unittest discover -s tests -v
 ```
-
-## Licencia
-
-Uso interno de SVG Visual. Las marcas de los proveedores pertenecen a sus dueños.

@@ -1,6 +1,6 @@
-"""Model health checks and status persistence for Selva API.
+"""Model health checks, runtime cooldown tracking, and status persistence for Selva API.
 
-State is nonsecret: status, timestamp, latency and a short reason code.
+State is nonsecret: status, timestamp, latency, cooldowns, and last route telemetry.
 """
 import json
 import threading
@@ -12,6 +12,8 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parent
 STATE_PATH = ROOT / "health.json"
 _lock = threading.Lock()
+_cooldowns: dict[str, float] = {}
+_last_routes: dict[str, dict] = {}
 
 
 def load_state():
@@ -37,6 +39,63 @@ def classify(status):
         429: "rate_limited",
         503: "overloaded",
     }.get(status, "error")
+
+
+def cooldown_seconds(http_status: int) -> int:
+    if http_status == 429:
+        return 60
+    if http_status in (502, 503, 504):
+        return 30
+    if http_status in (401, 402, 403):
+        return 180
+    if http_status == 0:
+        return 45
+    return 0
+
+
+def cooldown_remaining(provider_id: str, model_id: str) -> int:
+    key = f"{provider_id}/{model_id}"
+    until = _cooldowns.get(key, 0.0)
+    rem = int(until - time.monotonic())
+    return rem if rem > 0 else 0
+
+
+def record_runtime_result(provider_id: str, model_id: str, http_status: int, ms: int):
+    alias = f"{provider_id}/{model_id}"
+    kind = "timeout" if http_status == 0 else classify(http_status)
+    cd = 0 if http_status == 200 else cooldown_seconds(http_status)
+    with _lock:
+        if cd > 0:
+            _cooldowns[alias] = time.monotonic() + cd
+        elif http_status == 200:
+            _cooldowns.pop(alias, None)
+        state = load_state()
+        state[alias] = {
+            "status": kind,
+            "http": http_status,
+            "ms": ms,
+            "provider": provider_id,
+            "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+        save_state(state)
+    return state[alias]
+
+
+def record_route_event(requested_model: str, resolved_alias: str, ms: int, attempt: int, ok: bool):
+    with _lock:
+        _last_routes[requested_model] = {
+            "requested": requested_model,
+            "resolved": resolved_alias,
+            "ms": ms,
+            "attempts": attempt,
+            "ok": ok,
+            "at": time.strftime("%H:%M:%S", time.localtime()),
+        }
+
+
+def recent_routes() -> dict:
+    with _lock:
+        return dict(_last_routes)
 
 
 def probe(provider, model_id, key):
@@ -66,15 +125,26 @@ def probe(provider, model_id, key):
 def check_model(provider_id, model_id, provider, key):
     result = probe(provider, model_id, key)
     result["provider"] = provider_id
+    alias = provider_id + "/" + model_id
     with _lock:
+        if result["status"] == "ok":
+            _cooldowns.pop(alias, None)
         state = load_state()
-        state[provider_id + "/" + model_id] = result
+        state[alias] = result
         save_state(state)
     return result
 
 
 def state_for(provider_id, model_id):
-    return load_state().get(provider_id + "/" + model_id)
+    info = load_state().get(provider_id + "/" + model_id)
+    if not info:
+        return None
+    rem = cooldown_remaining(provider_id, model_id)
+    if rem > 0:
+        copy = dict(info)
+        copy["cooldown_s"] = rem
+        return copy
+    return info
 
 
 def start_background_check(catalog, key_lookup, interval=6 * 60 * 60):

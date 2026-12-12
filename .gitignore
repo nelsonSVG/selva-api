@@ -3,9 +3,15 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
+# Node / Preview
+node_modules/
+.next/
+.playwright-cli/
+
 # Secrets and personal state (never committed)
 catalog.json
 health.json
+secrets.json
 *.log
 *.key
 .env

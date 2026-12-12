@@ -1,0 +1,928 @@
+"""Discovery Agent & Categorized AI Releases Radar for Selva API Gateway.
+
+Stdlib-only, parallel public HTTPS fetching with short caching, SSRF-safe fixed
+feed endpoints, HTML stripping, and strict https:// link validation.
+"""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import html
+import json
+import re
+import threading
+import time
+import xml.etree.ElementTree as ET
+from urllib.request import Request, urlopen
+
+import detect
+import logos
+
+USER_AGENT = "SelvaAPI/1.0"
+_CACHE_LOCK = threading.Lock()
+_NEWS_CACHE = {"ts": 0.0, "data": None}
+NEWS_TTL_SECONDS = 15 * 60
+
+DISCOVERY_SOURCES = [
+    {"name": "OpenCode Zen · Modelos Free", "url": "https://opencode.ai/docs/zen/", "kind": "catalog", "group": "Catálogos Gratis"},
+    {"name": "OpenRouter · Catálogo gratuito", "url": "https://openrouter.ai/models?max_price=0", "kind": "catalog", "group": "Catálogos Gratis"},
+    {"name": "Hugging Face · Inference Providers", "url": "https://huggingface.co/docs/inference-providers", "kind": "catalog", "group": "Catálogos Gratis"},
+    {"name": "Cloudflare Workers AI · 10k neurons/día", "url": "https://developers.cloudflare.com/workers-ai/models/", "kind": "catalog", "group": "Catálogos Gratis"},
+    {"name": "Cerebras · Free Inference", "url": "https://cloud.cerebras.ai", "kind": "catalog", "group": "Catálogos Gratis"},
+    {"name": "SambaNova · Free API Tier", "url": "https://cloud.sambanova.ai", "kind": "catalog", "group": "Catálogos Gratis"},
+    {"name": "DotCSV (YouTube)", "url": "https://www.youtube.com/@DotCSV", "kind": "youtube", "group": "Canales de YouTube"},
+    {"name": "Midudev (YouTube)", "url": "https://www.youtube.com/@midudev", "kind": "youtube", "group": "Canales de YouTube"},
+    {"name": "Fireship (YouTube)", "url": "https://www.youtube.com/@Fireship", "kind": "youtube", "group": "Canales de YouTube"},
+    {"name": "Matt Wolfe · AI Tools (YouTube)", "url": "https://www.youtube.com/@mreflow", "kind": "youtube", "group": "Canales de YouTube"},
+    {"name": "Matthew Berman (YouTube)", "url": "https://www.youtube.com/@matthew_berman", "kind": "youtube", "group": "Canales de YouTube"},
+    {"name": "AI Explained (YouTube)", "url": "https://www.youtube.com/@aiexplained-official", "kind": "youtube", "group": "Canales de YouTube"},
+    {"name": "Reddit r/LocalLLaMA", "url": "https://www.reddit.com/r/LocalLLaMA/", "kind": "reddit", "group": "Foros y Reddit"},
+    {"name": "Reddit r/ClaudeAI", "url": "https://www.reddit.com/r/ClaudeAI/", "kind": "reddit", "group": "Foros y Reddit"},
+    {"name": "Reddit r/ArtificialInteligence", "url": "https://www.reddit.com/r/ArtificialInteligence/", "kind": "reddit", "group": "Foros y Reddit"},
+    {"name": "Quora · Inteligencia Artificial", "url": "https://www.quora.com/topic/Artificial-Intelligence", "kind": "community", "group": "Foros y Reddit"},
+    {"name": "Gizmodo · Inteligencia Artificial", "url": "https://gizmodo.com/tech/artificial-intelligence", "kind": "media", "group": "Medios y Blogs"},
+    {"name": "Simon Willison · AI & Coding", "url": "https://simonwillison.net/", "kind": "media", "group": "Medios y Blogs"},
+    {"name": "Hugging Face Blog", "url": "https://huggingface.co/blog", "kind": "media", "group": "Medios y Blogs"},
+    {"name": "GitHub · ArtCraft (Suite creativa en Rust)", "url": "https://github.com/storytold/photocraft", "kind": "github", "group": "GitHub y Productos Open Source"},
+    {"name": "GitHub · Graphite Editor (Rust)", "url": "https://github.com/GraphiteEditor/Graphite", "kind": "github", "group": "GitHub y Productos Open Source"},
+    {"name": "GitHub Trending · Open Source", "url": "https://github.com/trending", "kind": "github", "group": "GitHub y Productos Open Source"},
+    {"name": "Facebook · OpenCode Avanzado & IA", "url": "https://www.facebook.com/search/groups/?q=opencode%20ai", "kind": "community", "group": "Comunidades Facebook e Instagram"},
+    {"name": "Instagram · GenAI & Marketing Tools", "url": "https://www.instagram.com/explore/tags/aitools/", "kind": "community", "group": "Comunidades Facebook e Instagram"},
+]
+
+DISCOVERABLE_PROVIDERS = [
+    {
+        "id": "cerebras",
+        "name": "Cerebras Inference",
+        "base_url": "https://api.cerebras.ai/v1",
+        "signup": "https://cloud.cerebras.ai",
+        "tier": "free",
+        "quota_summary": "1M tokens/día gratis sin tarjeta",
+        "free_note": "Inferencia ultrarrápida (>1500 tok/s) ideal para vibecoding y autocompletado.",
+        "models": [
+            {"id": "qwen-3-32b", "name": "Qwen 3 32B", "context": 131072, "pricing": "free", "workflows": ["fast", "reasoning", "agentic"], "use_case": "Tool calling veloz y razonamiento técnico en <1s."},
+            {"id": "llama-3.3-70b", "name": "Llama 3.3 70B", "context": 131072, "pricing": "free", "workflows": ["fast", "vibecoding"], "use_case": "Edición UI e iteración fluida con latencia mínima."},
+            {"id": "llama-4-scout-17b-16e-instruct", "name": "Llama 4 Scout 17B", "context": 131072, "pricing": "free", "workflows": ["fast", "agentic"], "use_case": "MoE ligero ideal para respuestas rápidas en OpenCode."},
+        ],
+    },
+    {
+        "id": "sambanova",
+        "name": "SambaNova Cloud",
+        "base_url": "https://api.sambanova.ai/v1",
+        "signup": "https://cloud.sambanova.ai",
+        "tier": "free",
+        "quota_summary": "Tier gratuito sin tarjeta",
+        "free_note": "Acceso gratuito de alta velocidad a DeepSeek R1, Qwen3 y Llama 3.3.",
+        "models": [
+            {"id": "DeepSeek-R1-Distill-Llama-70B", "name": "DeepSeek R1 Distill 70B", "context": 131072, "pricing": "free", "workflows": ["reasoning", "fast"], "use_case": "Planificación y debugging complejo sin esperar minutos."},
+            {"id": "Meta-Llama-3.3-70B-Instruct", "name": "Llama 3.3 70B Instruct", "context": 131072, "pricing": "free", "workflows": ["vibecoding", "fast"], "use_case": "Asistente general rápido para código y explicaciones."},
+            {"id": "Qwen3-32B", "name": "Qwen3 32B", "context": 131072, "pricing": "free", "workflows": ["agentic", "reasoning"], "use_case": "Uso agéntico y scripts con soporte sólido de herramientas."},
+        ],
+    },
+    {
+        "id": "github",
+        "name": "GitHub Models",
+        "base_url": "https://models.inference.ai.azure.com",
+        "signup": "https://github.com/settings/tokens",
+        "tier": "free",
+        "quota_summary": "Cuota diaria gratis con cuenta GitHub",
+        "free_note": "Usa tu token personal de GitHub para probar GPT-4o, DeepSeek R1 y Llama sin costo.",
+        "models": [
+            {"id": "DeepSeek-R1", "name": "DeepSeek R1 (GitHub)", "context": 128000, "pricing": "free", "workflows": ["reasoning"], "use_case": "Razonamiento paso a paso con cuota diaria de GitHub."},
+            {"id": "gpt-4o", "name": "GPT-4o (GitHub Free)", "context": 128000, "pricing": "free", "workflows": ["agentic", "vibecoding", "multimodal"], "use_case": "Tool calling preciso y lectura multimodal sin saldo."},
+            {"id": "Llama-3.3-70B-Instruct", "name": "Llama 3.3 70B (GitHub)", "context": 128000, "pricing": "free", "workflows": ["vibecoding"], "use_case": "Generación diaria de código con tu cuenta GitHub."},
+        ],
+    },
+    {
+        "id": "cohere",
+        "name": "Cohere",
+        "base_url": "https://api.cohere.ai/compatibility/v1",
+        "signup": "https://dashboard.cohere.com/api-keys",
+        "tier": "free",
+        "quota_summary": "Trial key gratuita sin tarjeta",
+        "free_note": "Clave trial gratuita (límite mensual/minuto) para Command A con tool calling.",
+        "models": [
+            {"id": "command-a-03-2025", "name": "Command A", "context": 256000, "pricing": "free", "workflows": ["agentic", "long_context"], "use_case": "256K de contexto y tool calling estructurado para agentes."},
+            {"id": "command-r-plus-08-2024", "name": "Command R+", "context": 128000, "pricing": "free", "workflows": ["agentic", "vibecoding"], "use_case": "Respaldo empresarial gratuito con citas y herramientas."},
+        ],
+    },
+    {
+        "id": "opencode",
+        "name": "OpenCode Zen",
+        "base_url": "https://opencode.ai/zen/v1",
+        "signup": "https://opencode.ai/auth",
+        "tier": "free",
+        "quota_summary": "Modelos -free sin saldo inicial",
+        "free_note": "Catálogo Zen con modelos gratuitos curados para OpenCode y agentes compatibles.",
+        "models": [
+            {"id": "deepseek-v4.1-flash-free", "name": "DeepSeek V4.1 Flash Free", "context": 163840, "pricing": "free", "workflows": ["agentic", "vibecoding", "fast"], "use_case": "Modelo estrella -free para edición multiarchivo en OpenCode."},
+            {"id": "mimo-v2.6-flash-free", "name": "MiMo V2.6 Flash Free", "context": 262144, "pricing": "free", "workflows": ["vibecoding", "fast", "long_context"], "use_case": "262K de contexto y respuesta veloz para vibecoding UI."},
+            {"id": "subq-savant-1.4-free", "name": "SubQ Savant 1.4 Free", "context": 1048576, "pricing": "free", "workflows": ["reasoning", "long_context"], "use_case": "Arquitectura y lectura de repos completos (1M contexto)."},
+        ],
+    },
+    {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "signup": "https://openrouter.ai/settings/keys",
+        "tier": "free",
+        "quota_summary": "50 req/día gratis sin saldo",
+        "free_note": "Agregador con colección :free (1000 req/día si recargas $10 una vez).",
+        "models": [
+            {"id": "nvidia/nemotron-3-ultra-550b-a55b:free", "name": "Nemotron 3 Ultra 550B", "context": 262144, "pricing": "free", "workflows": ["agentic", "reasoning", "long_context"], "use_case": "Modelo de 550B parámetros gratis para planificación pesada."},
+            {"id": "meta/muse-ember-1.1:free", "name": "Muse Ember 1.1 Free", "context": 1048576, "pricing": "free", "workflows": ["agentic", "vibecoding"], "use_case": "1M contexto con excelente flujo en OpenCode y KiloCode."},
+            {"id": "google/gemma-4-31b-it:free", "name": "Gemma 4 31B IT", "context": 262144, "pricing": "free", "workflows": ["agentic", "vibecoding"], "use_case": "Modelo abierto reciente ideal para refactor y UI."},
+        ],
+    },
+    {
+        "id": "groq",
+        "name": "Groq",
+        "base_url": "https://api.groq.com/openai/v1",
+        "signup": "https://console.groq.com/keys",
+        "tier": "free",
+        "quota_summary": "Plan gratuito sin tarjeta",
+        "free_note": "LPU ultrarrápido con límites gratuitos diarios para Qwen3, Llama 3.3 y Kimi K2.",
+        "models": [
+            {"id": "qwen/qwen3-32b", "name": "Qwen3 32B", "context": 131072, "pricing": "free", "workflows": ["agentic", "reasoning", "fast"], "use_case": "Respuestas en milisegundos para edición y tool-calling."},
+            {"id": "moonshotai/kimi-k2-instruct", "name": "Kimi K2 Instruct", "context": 131072, "pricing": "free", "workflows": ["agentic", "vibecoding"], "use_case": "Muy fuerte en generación de componentes y scripts."},
+            {"id": "llama-3.3-70b-versatile", "name": "Llama 3.3 70B Versatile", "context": 131072, "pricing": "free", "workflows": ["vibecoding", "fast"], "use_case": "Respaldo rápido general en plan gratuito."},
+        ],
+    },
+    {
+        "id": "gemini",
+        "name": "Google AI Studio",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "signup": "https://aistudio.google.com/apikey",
+        "tier": "free",
+        "quota_summary": "Nivel gratuito 1M contexto",
+        "free_note": "Gemini 2.5 Flash y Pro gratuitos por API key; admite rotación multi-clave.",
+        "models": [
+            {"id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash", "context": 1048576, "pricing": "free", "workflows": ["vibecoding", "long_context", "multimodal", "fast"], "use_case": "1M contexto multimodal rápido para vibecoding y capturas."},
+            {"id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro", "context": 1048576, "pricing": "free", "workflows": ["agentic", "reasoning", "long_context"], "use_case": "Razonamiento y arquitectura sobre repositorios completos."},
+        ],
+    },
+    {
+        "id": "mistral",
+        "name": "Mistral",
+        "base_url": "https://api.mistral.ai/v1",
+        "signup": "https://console.mistral.ai/api-keys",
+        "tier": "verify",
+        "quota_summary": "Verificar si exige saldo/tarjeta",
+        "free_note": "No se incluye por defecto: revisa en La Plateforme si tu cuenta exige crédito previo.",
+        "models": [
+            {"id": "codestral-latest", "name": "Codestral Latest", "context": 262144, "pricing": "verify", "workflows": ["agentic", "vibecoding", "fast", "long_context"], "use_case": "Especialista en código y autocompletado FIM/chat."},
+            {"id": "devstral-small-latest", "name": "Devstral Small", "context": 131072, "pricing": "verify", "workflows": ["agentic"], "use_case": "Agente de ingeniería de software compatible con OpenCode."},
+        ],
+    },
+]
+
+NEWS_CATEGORIES = [
+    {"id": "all", "label": "Portada"},
+    {"id": "free_models", "label": "Modelos Gratis y Open Source"},
+    {"id": "coding_agents", "label": "Agentes y By Code"},
+    {"id": "vibecoding", "label": "Vibecoding y UI"},
+    {"id": "github_builds", "label": "GitHub y Productos IA"},
+    {"id": "genai_marketing", "label": "GenAI, Marketing e Ideas"},
+    {"id": "budgets", "label": "Cuotas y Proveedores"},
+]
+
+CATEGORY_COVERS = {
+    "free_models": "/covers/open_models.jpg",
+    "coding_agents": "/covers/coding_agents.jpg",
+    "vibecoding": "/covers/coding_agents.jpg",
+    "github_builds": "/covers/github_builds.jpg",
+    "genai_marketing": "/covers/genai_marketing.jpg",
+    "budgets": "/covers/open_models.jpg",
+}
+
+CURATED_BUDGET_ITEMS = [
+    {
+        "id": "github-artcraft-rust",
+        "category": "github_builds",
+        "source": "GitHub · Open Source Rust",
+        "media_type": "GitHub",
+        "title": "ArtCraft (PhotoCraft / VectorCraft): suite creativa open source en Rust alternativa a Adobe",
+        "summary": "Reimplementación limpia en Rust puro de Photoshop (PhotoCraft), Illustrator (VectorCraft), Lightroom y Premiere sin suscripciones.",
+        "url": "https://github.com/storytold/photocraft",
+        "image": "https://opengraph.githubassets.com/1/storytold/photocraft",
+        "fallback_image": "/covers/github_builds.jpg",
+        "published_at": "2026-04-01",
+        "sort_ts": 0,
+    },
+    {
+        "id": "github-graphite-rust",
+        "category": "github_builds",
+        "source": "GitHub · Diseño Procedural",
+        "media_type": "GitHub",
+        "title": "Graphite Editor: motor vectorial y raster basado en nodos escrito en Rust",
+        "summary": "Alternativa gratuita open source en navegador y escritorio para diseño gráfico, ilustración vectorial y flujos procedurales.",
+        "url": "https://github.com/GraphiteEditor/Graphite",
+        "image": "https://opengraph.githubassets.com/1/GraphiteEditor/Graphite",
+        "fallback_image": "/covers/github_builds.jpg",
+        "published_at": "2026-04-01",
+        "sort_ts": 0,
+    },
+    {
+        "id": "genai-marketing-workflow",
+        "category": "genai_marketing",
+        "source": "GenAI & Marketing · Playbook SELVA",
+        "media_type": "GenAI",
+        "title": "Flujo GenAI de bajo costo para campañas, copys y producto con Gemini y OpenRouter",
+        "summary": "Combina Gemini 2.5 Flash (multimodal 1M tokens) y DeepSeek V4.1 Flash para guiones, briefs de Instagram/YouTube y páginas de producto a $0.",
+        "url": "https://aistudio.google.com",
+        "image": "/covers/genai_marketing.jpg",
+        "fallback_image": "/covers/genai_marketing.jpg",
+        "published_at": "2026-04-01",
+        "sort_ts": 0,
+    },
+    {
+        "id": "budget-opencode-zen",
+        "category": "budgets",
+        "source": "Guía SELVA · Cuotas",
+        "media_type": "Cuotas",
+        "title": "OpenCode Zen mantiene rotación de modelos -free sin tarjeta",
+        "summary": "Usa el botón «Sincronizar» en OpenCode Zen o busca en Descubrir para incorporar modelos -free recién publicados sin tocar tu presupuesto.",
+        "url": "https://opencode.ai/docs/zen/",
+        "image": "/covers/open_models.jpg",
+        "fallback_image": "/covers/open_models.jpg",
+        "published_at": "2026-04-01",
+        "sort_ts": 0,
+    },
+    {
+        "id": "budget-openrouter-free",
+        "category": "budgets",
+        "source": "Guía SELVA · Cuotas",
+        "media_type": "Cuotas",
+        "title": "OpenRouter :free — 50 req/día sin saldo y 1000/día con $10",
+        "summary": "Combina varias claves en el pool de Selva o usa OpenRouter junto a Groq, Gemini y Cerebras para repartir carga automáticamente.",
+        "url": "https://openrouter.ai/models?max_price=0",
+        "image": "/covers/open_models.jpg",
+        "fallback_image": "/covers/open_models.jpg",
+        "published_at": "2026-04-01",
+        "sort_ts": 0,
+    },
+    {
+        "id": "budget-cloudflare-neurons",
+        "category": "budgets",
+        "source": "Guía SELVA · Cuotas",
+        "media_type": "Cuotas",
+        "title": "Cloudflare Workers AI ofrece 10.000 neurons diarios gratuitos",
+        "summary": "Ideal como respaldo rápido con Llama 3.3 FP8 y Qwen 2.5 Coder 32B configurando tu Account ID en Proveedores.",
+        "url": "https://developers.cloudflare.com/workers-ai/models/",
+        "image": "/covers/coding_agents.jpg",
+        "fallback_image": "/covers/coding_agents.jpg",
+        "published_at": "2026-04-01",
+        "sort_ts": 0,
+    },
+]
+
+
+def _safe_https_url(url: str) -> str | None:
+    value = str(url or "").strip()
+    if value.startswith("https://") and not any(c in value for c in ("\r", "\n", " ")):
+        return value
+    return None
+
+
+def _strip_html(raw: str, limit: int = 210) -> str:
+    text = html.unescape(str(raw or ""))
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > limit:
+        return text[:limit - 1].rstrip() + "…"
+    return text
+
+
+def _fetch_bytes(url: str, timeout: int = 7, limit: int = 4_000_000, headers: dict | None = None) -> bytes:
+    req_headers = {"User-Agent": USER_AGENT}
+    if headers:
+        req_headers.update(headers)
+    req = Request(url, headers=req_headers)
+    with urlopen(req, timeout=timeout) as resp:
+        return resp.read(limit)
+
+
+def _format_unix_date(ts) -> tuple[str, float]:
+    if not isinstance(ts, (int, float)) or ts <= 0:
+        return "", 0.0
+    # Clamp future or weirdly skewed clock timestamps gracefully while keeping sort key
+    try:
+        dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+        return dt.strftime("%Y-%m-%d"), float(ts)
+    except (OSError, OverflowError, ValueError):
+        return "", 0.0
+
+
+def _parse_iso_or_rfc_date(raw: str) -> tuple[str, float]:
+    val = str(raw or "").strip()
+    if not val:
+        return "", 0.0
+    try:
+        dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.strftime("%Y-%m-%d"), dt.timestamp()
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(val)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.strftime("%Y-%m-%d"), dt.timestamp()
+    except (TypeError, ValueError):
+        return val[:10], 0.0
+
+
+def _fetch_openrouter_free() -> tuple[list[dict], str | None]:
+    try:
+        raw = _fetch_bytes("https://openrouter.ai/api/v1/models", timeout=8, limit=8_000_000)
+        data = json.loads(raw)
+    except Exception:
+        return [], "OpenRouter no respondió en este momento"
+
+    items = []
+    free_rows = [m for m in data.get("data", []) if isinstance(m, dict) and str(m.get("id", "")).endswith(":free")]
+    free_rows.sort(key=lambda m: -(m.get("created") or 0))
+    for idx, model in enumerate(free_rows):
+        mid = str(model.get("id", ""))
+        top = model.get("top_provider") or {}
+        contexts = [x for x in [model.get("context_length"), top.get("context_length")] if isinstance(x, int) and x > 0]
+        ctx = min(contexts) if contexts else None
+        supports_tools = "tools" in (model.get("supported_parameters") or [])
+        date_str, ts_val = _format_unix_date(model.get("created"))
+        clean_name = str(model.get("name") or mid).replace(" (free)", "").strip()
+        items.append({
+            "provider": "openrouter",
+            "provider_name": "OpenRouter",
+            "base_url": "https://openrouter.ai/api/v1",
+            "has_logo": bool(logos.provider_logo("openrouter")),
+            "id": mid,
+            "name": clean_name,
+            "context": ctx,
+            "supports_tools": supports_tools,
+            "workflows": detect.infer_workflows(mid, ctx, supports_tools, "openrouter"),
+            "pricing": "free",
+            "open_source": True,
+            "is_new": idx < 5,
+            "released_at": date_str,
+            "sort_ts": ts_val,
+            "source_label": "OpenRouter :free",
+            "source": "https://openrouter.ai/api/v1/models",
+        })
+    return items, None
+
+
+def _fetch_opencode_zen_free() -> tuple[list[dict], str | None]:
+    try:
+        raw = _fetch_bytes("https://opencode.ai/zen/v1/models", timeout=7, limit=2_000_000)
+        data = json.loads(raw)
+    except Exception:
+        return [], "OpenCode Zen no respondió en este momento"
+
+    rows = [m for m in data.get("data", []) if isinstance(m, dict)]
+    free_rows = [m for m in rows if detect.classify(m, provider_id="opencode") == "GRATIS"]
+    free_rows.sort(key=lambda m: -(m.get("created") or 0))
+    items = []
+    for idx, model in enumerate(free_rows):
+        mid = str(model.get("id", ""))
+        ctx = detect.context_of(model)
+        date_str, ts_val = _format_unix_date(model.get("created"))
+        items.append({
+            "provider": "opencode",
+            "provider_name": "OpenCode Zen",
+            "base_url": "https://opencode.ai/zen/v1",
+            "has_logo": bool(logos.provider_logo("opencode")),
+            "id": mid,
+            "name": str(model.get("name") or mid).strip(),
+            "context": ctx,
+            "supports_tools": True,
+            "workflows": detect.infer_workflows(mid, ctx, True, "opencode"),
+            "pricing": "free",
+            "open_source": True,
+            "is_new": idx < 4,
+            "released_at": date_str,
+            "sort_ts": ts_val,
+            "source_label": "OpenCode Zen",
+            "source": "https://opencode.ai/zen/v1/models",
+        })
+    return items, None
+
+
+def _fetch_huggingface_trending() -> tuple[list[dict], str | None]:
+    url = "https://huggingface.co/api/models?filter=text-generation&sort=trendingScore&limit=14"
+    try:
+        raw = _fetch_bytes(url, timeout=7, limit=1_000_000)
+        rows = json.loads(raw)
+    except Exception:
+        return [], "Hugging Face Hub no respondió en este momento"
+
+    if not isinstance(rows, list):
+        return [], None
+    items = []
+    for model in rows:
+        if not isinstance(model, dict) or model.get("private") or model.get("gated"):
+            continue
+        repo_id = str(model.get("id") or "")
+        if not repo_id or "/" not in repo_id:
+            continue
+        lower = repo_id.lower()
+        if any(skip in lower for skip in ("gguf", "awq", "gptq", "exl2", "fp8-dynamic", "base")):
+            continue
+        if not any(kw in lower for kw in ("qwen", "deepseek", "llama", "gemma", "kimi", "glm", "nemotron", "mistral", "codestral", "minimax", "phi", "smol")):
+            continue
+        router_id = f"{repo_id}:fastest"
+        date_str, ts_val = _parse_iso_or_rfc_date(model.get("createdAt") or "")
+        items.append({
+            "provider": "huggingface",
+            "provider_name": "Hugging Face",
+            "base_url": "https://router.huggingface.co/v1",
+            "has_logo": bool(logos.provider_logo("huggingface")),
+            "id": router_id,
+            "name": repo_id.split("/", 1)[1],
+            "context": 131072,
+            "supports_tools": True,
+            "workflows": detect.infer_workflows(repo_id, 131072, True, "huggingface"),
+            "pricing": "free",
+            "open_source": True,
+            "is_new": True,
+            "released_at": date_str,
+            "sort_ts": ts_val,
+            "likes": model.get("likes") or 0,
+            "source_label": "HF Trending Open Source",
+            "source": f"https://huggingface.co/{repo_id}",
+        })
+    return items[:8], None
+
+
+def discover_all(catalog: dict | None = None, key_lookup=None) -> dict:
+    """Scan public free catalogs & emerging providers for the Discovery Agent."""
+    existing_providers = (catalog or {}).get("providers") or {}
+    existing_models = set()
+    for pid, prov in existing_providers.items():
+        for mid in (prov.get("models") or {}):
+            existing_models.add(f"{pid}/{mid}")
+
+    provider_candidates = []
+    for spec in DISCOVERABLE_PROVIDERS:
+        pid = spec["id"]
+        provider_candidates.append({
+            "id": pid,
+            "name": spec["name"],
+            "base_url": spec["base_url"],
+            "signup": spec["signup"],
+            "tier": spec["tier"],
+            "quota_summary": spec["quota_summary"],
+            "free_note": spec["free_note"],
+            "has_logo": bool(logos.provider_logo(pid)),
+            "already_added": pid in existing_providers,
+            "models": spec["models"],
+        })
+    # Show not-yet-added free providers first, then verify/existing
+    provider_candidates.sort(key=lambda p: (
+        1 if p["already_added"] else 0,
+        0 if p["tier"] == "free" else 1,
+        p["name"].lower(),
+    ))
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        fut_or = pool.submit(_fetch_openrouter_free)
+        fut_oc = pool.submit(_fetch_opencode_zen_free)
+        fut_hf = pool.submit(_fetch_huggingface_trending)
+
+        or_items, or_err = fut_or.result()
+        oc_items, oc_err = fut_oc.result()
+        hf_items, hf_err = fut_hf.result()
+
+    candidates = []
+    seen_aliases = set()
+    for item in oc_items + or_items + hf_items:
+        alias = f"{item['provider']}/{item['id']}"
+        if alias in seen_aliases:
+            continue
+        seen_aliases.add(alias)
+        item["already_added"] = alias in existing_models
+        candidates.append(item)
+
+    # Also check any keyed free provider in catalog if user already saved a key
+    if key_lookup:
+        for pid in ("groq", "fortytwo", "nvidia"):
+            key = key_lookup(pid)
+            prov = existing_providers.get(pid)
+            if not key or not prov:
+                continue
+            try:
+                res = detect.discover(prov["base_url"], token=key, existing=[], provider_id=pid)
+                for item in (res.get("free") or [])[:5]:
+                    alias = f"{pid}/{item['id']}"
+                    if alias in seen_aliases:
+                        continue
+                    seen_aliases.add(alias)
+                    candidates.append({
+                        "provider": pid,
+                        "provider_name": prov["name"],
+                        "base_url": prov["base_url"],
+                        "has_logo": bool(logos.provider_logo(pid)),
+                        "id": item["id"],
+                        "name": item["name"],
+                        "context": item.get("context"),
+                        "supports_tools": "agentic" in (item.get("workflows") or []),
+                        "workflows": item.get("workflows") or ["vibecoding"],
+                        "pricing": "free",
+                        "open_source": True,
+                        "is_new": False,
+                        "released_at": "",
+                        "sort_ts": 0.0,
+                        "source_label": f"Tu clave · {prov['name']}",
+                        "source": prov["base_url"],
+                        "already_added": alias in existing_models,
+                    })
+            except Exception:
+                pass
+
+    candidates.sort(key=lambda c: (
+        1 if c.get("already_added") else 0,
+        0 if c.get("is_new") else 1,
+        -(c.get("sort_ts") or 0),
+        0 if c.get("supports_tools") else 1,
+        -(c.get("context") or 0),
+        c["id"],
+    ))
+
+    # Merge live discovered models into each provider card so clicking inspects full model offering
+    live_by_provider = {}
+    for c in candidates:
+        live_by_provider.setdefault(c["provider"], []).append({
+            "id": c["id"],
+            "name": c["name"],
+            "context": c.get("context"),
+            "pricing": c.get("pricing", "free"),
+            "workflows": c.get("workflows") or ["vibecoding"],
+            "supports_tools": bool(c.get("supports_tools")),
+            "already_added": bool(c.get("already_added")),
+            "use_case": c.get("source_label") or "",
+        })
+    for prov in provider_candidates:
+        merged = []
+        seen_ids = set()
+        for m in prov.get("models") or []:
+            seen_ids.add(m["id"])
+            merged.append({
+                **m,
+                "already_added": f"{prov['id']}/{m['id']}" in existing_models,
+            })
+        for lm in live_by_provider.get(prov["id"], []):
+            if lm["id"] not in seen_ids:
+                seen_ids.add(lm["id"])
+                merged.append(lm)
+        prov["offered_models"] = merged
+
+    errors = [e for e in (or_err, oc_err, hf_err) if e]
+    return {
+        "providers": provider_candidates,
+        "candidates": candidates[:40],
+        "sources": DISCOVERY_SOURCES,
+        "errors": errors,
+        "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+def _is_usable_feed_image(url: str | None) -> str | None:
+    cand = _safe_https_url(url or "")
+    if not cand:
+        return None
+    low = cand.lower()
+    if any(skip in low for skip in (
+        "pixel", "1x1", "spacer", "avatar", "avatars.githubusercontent.com",
+        "gravatar.com", "identicon", "emoji", "s=40", "s=60",
+    )):
+        return None
+    return cand
+
+
+def _extract_img_from_html(raw_html: str) -> str | None:
+    if not raw_html:
+        return None
+    text = html.unescape(str(raw_html))
+    match = re.search(r'<img[^>]+src=["\'](https://[^"\'>\s]+)["\']', text, re.IGNORECASE)
+    if match:
+        return _is_usable_feed_image(match.group(1))
+    return None
+
+
+def _cover_for(category: str) -> str:
+    return CATEGORY_COVERS.get(category, "/covers/open_models.jpg")
+
+
+def parse_feed_xml(xml_bytes: bytes, source_name: str, default_category: str, limit: int = 5, media_type: str = "Artículo") -> list[dict]:
+    """Parse Atom, YouTube, Reddit, or RSS 2.0 XML safely into magazine story cards."""
+    root = ET.fromstring(xml_bytes)
+    items = []
+
+    def tag_name(elem):
+        return elem.tag.split("}", 1)[-1].lower()
+
+    def walk_image(elem) -> str | None:
+        yt_vid = None
+        media_img = None
+        html_img = None
+        for node in elem.iter():
+            t = tag_name(node)
+            if t == "videoid" and node.text and re.fullmatch(r"[A-Za-z0-9_-]{8,16}", node.text.strip()):
+                yt_vid = f"https://i.ytimg.com/vi/{node.text.strip()}/hqdefault.jpg"
+            elif t == "thumbnail":
+                cand = _is_usable_feed_image(node.attrib.get("url", ""))
+                if cand:
+                    media_img = cand
+            elif t == "content" and node.attrib.get("url") and str(node.attrib.get("medium", "image")).startswith("image"):
+                cand = _is_usable_feed_image(node.attrib.get("url", ""))
+                if cand:
+                    media_img = cand
+            elif t == "enclosure":
+                etype = str(node.attrib.get("type", "")).lower()
+                cand = _is_usable_feed_image(node.attrib.get("url", ""))
+                if cand and (etype.startswith("image/") or cand.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))):
+                    media_img = cand
+            elif t in ("description", "summary", "content") and not html_img:
+                raw_inner = "".join(node.itertext())
+                html_img = _extract_img_from_html(raw_inner)
+        return yt_vid or media_img or html_img
+
+    if tag_name(root) == "feed":
+        entries = [el for el in root if tag_name(el) == "entry"]
+        for entry in entries[:limit]:
+            title = ""
+            url = None
+            summary = ""
+            date_raw = ""
+            for child in entry:
+                t = tag_name(child)
+                if t == "title" and child.text:
+                    title = _strip_html(child.text, 120)
+                elif t == "link":
+                    rel = child.attrib.get("rel", "alternate")
+                    href = child.attrib.get("href", "")
+                    if rel in ("alternate", "") and _safe_https_url(href):
+                        url = href
+                elif t in ("summary", "content", "group") and not summary:
+                    raw_txt = "".join(child.itertext())
+                    summary = _strip_html(raw_txt, 200)
+                elif t in ("updated", "published") and not date_raw and child.text:
+                    date_raw = child.text
+            if title and url:
+                date_str, sort_ts = _parse_iso_or_rfc_date(date_raw)
+                cat = _categorize_news(title + " " + summary, default_category)
+                fallback = _cover_for(cat)
+                img = walk_image(entry) or fallback
+                items.append({
+                    "id": f"{source_name}-{abs(hash(url))}",
+                    "category": cat,
+                    "source": source_name,
+                    "media_type": media_type,
+                    "title": title,
+                    "summary": summary or f"Actualización publicada en {source_name}.",
+                    "url": url,
+                    "image": img,
+                    "fallback_image": fallback,
+                    "published_at": date_str,
+                    "sort_ts": sort_ts,
+                })
+    else:
+        channel = next((el for el in root if tag_name(el) == "channel"), root)
+        entries = [el for el in channel if tag_name(el) == "item"]
+        for entry in entries[:limit]:
+            title = ""
+            url = None
+            summary = ""
+            date_raw = ""
+            for child in entry:
+                t = tag_name(child)
+                if t == "title" and child.text:
+                    title = _strip_html(child.text, 120)
+                elif t == "link" and child.text and _safe_https_url(child.text):
+                    url = child.text.strip()
+                elif t == "description" and not summary:
+                    summary = _strip_html("".join(child.itertext()), 200)
+                elif t == "pubdate" and not date_raw and child.text:
+                    date_raw = child.text
+            if title and url:
+                date_str, sort_ts = _parse_iso_or_rfc_date(date_raw)
+                cat = _categorize_news(title + " " + summary, default_category)
+                fallback = _cover_for(cat)
+                img = walk_image(entry) or fallback
+                items.append({
+                    "id": f"{source_name}-{abs(hash(url))}",
+                    "category": cat,
+                    "source": source_name,
+                    "media_type": media_type,
+                    "title": title,
+                    "summary": summary or f"Artículo publicado en {source_name}.",
+                    "url": url,
+                    "image": img,
+                    "fallback_image": fallback,
+                    "published_at": date_str,
+                    "sort_ts": sort_ts,
+                })
+    return items
+
+
+def _categorize_news(text: str, default_category: str) -> str:
+    lower = text.lower()
+    if re.search(r"\b(marketing|seo|ads|startup|product launch|genai|negocio|ventas|contenido|social media)\b", lower):
+        return "genai_marketing"
+    if re.search(r"\b(rust|photocraft|vectorcraft|artcraft|graphite|recreated|built with|open source app)\b", lower) or "github.com" in lower:
+        return "github_builds"
+    if re.search(r"\b(opencode|claude code|codex|kilocode|zcode|agent|cli|mcp|tool calling|by code)\b", lower):
+        return "coding_agents"
+    if re.search(r"\b(vibe|vibecoding|frontend|ui|tailwind|react|figma|css|design|artifact)\b", lower):
+        return "vibecoding"
+    if re.search(r"\b(free|quota|rate limit|pricing|gratis|token/s|cerebras|groq)\b", lower):
+        return "budgets"
+    if re.search(r"\b(open-source|open source|weights|qwen|deepseek|llama|gemma|smollm|model|llm)\b", lower):
+        return "free_models"
+    return default_category
+
+
+def _fetch_xml_feed(url: str, source_name: str, default_category: str, limit: int = 4, media_type: str = "Artículo") -> list[dict]:
+    try:
+        raw = _fetch_bytes(url, timeout=6, limit=1_500_000)
+        return parse_feed_xml(raw, source_name, default_category, limit=limit, media_type=media_type)
+    except Exception:
+        return []
+
+
+def _fetch_github_ai_builds() -> list[dict]:
+    """Fetch top recent open-source AI/creative builds from GitHub public search API."""
+    url = "https://api.github.com/search/repositories?q=topic:ai+OR+topic:llm+stars:>2000&sort=updated&order=desc&per_page=4"
+    try:
+        raw = _fetch_bytes(url, timeout=6, limit=800_000, headers={"Accept": "application/vnd.github+json"})
+        data = json.loads(raw)
+    except Exception:
+        return []
+    out = []
+    for repo in (data.get("items") or [])[:4]:
+        if not isinstance(repo, dict):
+            continue
+        full_name = str(repo.get("full_name") or "")
+        html_url = _safe_https_url(repo.get("html_url") or "")
+        if not full_name or not html_url:
+            continue
+        desc = _strip_html(repo.get("description") or "Proyecto open source destacado en GitHub.", 190)
+        stars = repo.get("stargazers_count") or 0
+        lang = repo.get("language") or "Open Source"
+        date_str, ts_val = _parse_iso_or_rfc_date(repo.get("pushed_at") or repo.get("updated_at") or "")
+        out.append({
+            "id": f"gh-{repo.get('id', full_name)}",
+            "category": "github_builds",
+            "source": f"GitHub · ★ {stars:,} ({lang})".replace(",", "."),
+            "media_type": "GitHub",
+            "title": full_name,
+            "summary": desc,
+            "url": html_url,
+            "image": f"https://opengraph.githubassets.com/1/{full_name}",
+            "fallback_image": "/covers/github_builds.jpg",
+            "published_at": date_str,
+            "sort_ts": ts_val,
+        })
+    return out
+
+
+def fetch_news(catalog: dict | None = None, force: bool = False) -> dict:
+    """Return magazine-ready AI releases, YouTube videos, Reddit/Gizmodo news, and GitHub builds."""
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        if not force and _NEWS_CACHE["data"] and (now - _NEWS_CACHE["ts"]) < NEWS_TTL_SECONDS:
+            cached = dict(_NEWS_CACHE["data"])
+            cached["cached"] = True
+            return cached
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        f_or = pool.submit(_fetch_openrouter_free)
+        f_oc = pool.submit(_fetch_opencode_zen_free)
+        f_hf = pool.submit(_fetch_xml_feed, "https://huggingface.co/blog/feed.xml", "Hugging Face Blog", "free_models", 4, "Blog")
+        f_opencode_rel = pool.submit(_fetch_xml_feed, "https://github.com/anomalyco/opencode/releases.atom", "OpenCode Releases", "coding_agents", 3, "GitHub")
+        f_claude_rel = pool.submit(_fetch_xml_feed, "https://github.com/anthropics/claude-code/releases.atom", "Claude Code Releases", "coding_agents", 2, "GitHub")
+        f_codex_rel = pool.submit(_fetch_xml_feed, "https://github.com/openai/codex/releases.atom", "Codex CLI Releases", "coding_agents", 2, "GitHub")
+        f_simon = pool.submit(_fetch_xml_feed, "https://simonwillison.net/atom/everything/", "Simon Willison · AI", "vibecoding", 4, "Blog")
+        f_gizmodo = pool.submit(_fetch_xml_feed, "https://gizmodo.com/tech/artificial-intelligence/feed", "Gizmodo · IA", "genai_marketing", 3, "Revista")
+        f_reddit_llama = pool.submit(_fetch_xml_feed, "https://www.reddit.com/r/LocalLLaMA/top/.rss?t=week", "Reddit · r/LocalLLaMA", "free_models", 3, "Foro")
+        f_yt_dotcsv = pool.submit(_fetch_xml_feed, "https://www.youtube.com/feeds/videos.xml?channel_id=UCyANQmCzCZLC51giixF3Jww", "YouTube · DotCSV", "free_models", 2, "YouTube")
+        f_yt_midu = pool.submit(_fetch_xml_feed, "https://www.youtube.com/feeds/videos.xml?channel_id=UC8Leimhzds1dW5DbkUStnIQ", "YouTube · Midudev", "coding_agents", 2, "YouTube")
+        f_yt_fire = pool.submit(_fetch_xml_feed, "https://www.youtube.com/feeds/videos.xml?channel_id=UCsBjURrPoezykLs9EqgamOA", "YouTube · Fireship", "github_builds", 2, "YouTube")
+        f_yt_wolfe = pool.submit(_fetch_xml_feed, "https://www.youtube.com/feeds/videos.xml?channel_id=UChpleBmo18P08aKCIgti38g", "YouTube · Matt Wolfe", "genai_marketing", 2, "YouTube")
+        f_gh = pool.submit(_fetch_github_ai_builds)
+
+        or_models, or_err = f_or.result()
+        oc_models, oc_err = f_oc.result()
+        hf_posts = f_hf.result()
+        agent_releases = f_opencode_rel.result() + f_claude_rel.result() + f_codex_rel.result()
+        simon_posts = [
+            p for p in f_simon.result()
+            if any(k in (p["title"] + " " + p["summary"]).lower() for k in ("llm", "ai", "model", "qwen", "claude", "gemini", "codex", "deepseek", "gemma", "agent", "code", "mcp", "vibe"))
+        ][:3]
+        gizmodo_posts = f_gizmodo.result()
+        reddit_posts = f_reddit_llama.result()
+        yt_posts = f_yt_dotcsv.result() + f_yt_midu.result() + f_yt_fire.result() + f_yt_wolfe.result()
+        gh_builds = f_gh.result()
+
+    items = []
+    # 1. Actionable newly released free models from OpenCode Zen & OpenRouter
+    for m in oc_models[:3]:
+        wf_txt = ", ".join(m.get("workflows", [])[:2])
+        items.append({
+            "id": f"drop-oc-{m['id']}",
+            "category": "free_models",
+            "source": "OpenCode Zen · Nuevo Free",
+            "media_type": "Modelo Gratis",
+            "title": f"{m['name']} disponible gratis en OpenCode Zen",
+            "summary": f"Modelo gratuito ({m['id']}) listo para {wf_txt or 'coding'}. Añádelo directo a tus rutas selva/auto-*.",
+            "url": "https://opencode.ai/docs/zen/",
+            "image": "/covers/open_models.jpg",
+            "fallback_image": "/covers/open_models.jpg",
+            "published_at": m.get("released_at") or "",
+            "sort_ts": m.get("sort_ts") or 0,
+            "action_model": {
+                "provider": m["provider"],
+                "provider_name": m["provider_name"],
+                "base_url": m["base_url"],
+                "id": m["id"],
+                "name": m["name"],
+                "context": m.get("context"),
+                "pricing": "free",
+                "workflows": m.get("workflows") or ["vibecoding"],
+            },
+        })
+    for m in or_models[:3]:
+        items.append({
+            "id": f"drop-or-{m['id']}",
+            "category": "free_models",
+            "source": "OpenRouter · Nuevo :free",
+            "media_type": "Modelo Gratis",
+            "title": f"{m['name']} publicado en el tier :free de OpenRouter",
+            "summary": f"Endpoint gratuito ({m['id']})" + (f" con {m['context'] // 1000}K de contexto." if m.get("context") else ".") + (" Soporta tool calling." if m.get("supports_tools") else ""),
+            "url": "https://openrouter.ai/models?max_price=0",
+            "image": "/covers/open_models.jpg",
+            "fallback_image": "/covers/open_models.jpg",
+            "published_at": m.get("released_at") or "",
+            "sort_ts": m.get("sort_ts") or 0,
+            "action_model": {
+                "provider": m["provider"],
+                "provider_name": m["provider_name"],
+                "base_url": m["base_url"],
+                "id": m["id"],
+                "name": m["name"],
+                "context": m.get("context"),
+                "pricing": "free",
+                "workflows": m.get("workflows") or ["vibecoding"],
+            },
+        })
+
+    for post in agent_releases:
+        post["category"] = "coding_agents"
+        post["image"] = post.get("image") or "/covers/coding_agents.jpg"
+        post["fallback_image"] = "/covers/coding_agents.jpg"
+
+    items.extend(yt_posts)
+    items.extend(gizmodo_posts)
+    items.extend(reddit_posts)
+    items.extend(gh_builds)
+    items.extend(agent_releases)
+    items.extend(hf_posts)
+    items.extend(simon_posts)
+    items.extend(CURATED_BUDGET_ITEMS)
+
+    # Mark existing models if catalog passed
+    existing_models = set()
+    for pid, prov in ((catalog or {}).get("providers") or {}).items():
+        for mid in (prov.get("models") or {}):
+            existing_models.add(f"{pid}/{mid}")
+    for it in items:
+        am = it.get("action_model")
+        if am:
+            it["already_added"] = f"{am['provider']}/{am['id']}" in existing_models
+        if not it.get("image"):
+            it["image"] = _cover_for(it.get("category", "free_models"))
+        if not it.get("fallback_image"):
+            it["fallback_image"] = _cover_for(it.get("category", "free_models"))
+
+    # Deduplicate by URL/title and sort newest first
+    deduped = []
+    seen_urls = set()
+    items.sort(key=lambda x: -(x.get("sort_ts") or 0))
+    for it in items:
+        key = it.get("url") or it.get("id")
+        if key in seen_urls:
+            continue
+        seen_urls.add(key)
+        deduped.append(it)
+
+    feed_errors = [e for e in (or_err, oc_err) if e]
+    payload = {
+        "categories": NEWS_CATEGORIES,
+        "items": deduped[:28],
+        "errors": feed_errors,
+        "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "cached": False,
+    }
+    with _CACHE_LOCK:
+        _NEWS_CACHE["ts"] = now
+        _NEWS_CACHE["data"] = payload
+    return payload

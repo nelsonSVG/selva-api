@@ -1,27 +1,39 @@
-"""Selva API: lightweight OpenAI-compatible gateway with macOS Keychain secrets.
+"""Selva API: lightweight OpenAI & Anthropic-compatible gateway with smart failover.
 
-Stdlib only. Binds 127.0.0.1. No dependency on the main Selva Gateway.
+Stdlib only. Binds 127.0.0.1 by default.
 """
+import argparse
 import hmac
 import json
+import os
+import re
 import secrets
 import subprocess
+import sys
 import threading
+import time
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
+from urllib.parse import unquote
 from urllib.request import Request, urlopen
 
-import keychain
 import control
-import health
-import logos
 import detect
+import discover_radar
+import hardware
+import health
+import keychain
+import logos
+import routing
 
 ROOT = Path(__file__).resolve().parent
-PORT = 8768
-CATALOG = json.loads((ROOT / "catalog.json").read_text())
+CATALOG_PATH = control.CATALOG_PATH
+PORT = int(os.environ.get("SELVA_PORT", "8768"))
+ALLOW_PROXY = os.environ.get("SELVA_ALLOW_PROXY") == "1"
+
+CATALOG = control.load_catalog()
 ALLOWED_FIELDS = {
     "model", "messages", "stream", "stream_options", "temperature", "top_p",
     "max_tokens", "max_completion_tokens", "tools", "tool_choice",
@@ -30,18 +42,209 @@ ALLOWED_FIELDS = {
     "logprobs", "top_logprobs", "n",
 }
 
+PRESETS = [
+    # Gratuitos / Sin tarjeta ($0)
+    {
+        "id": "opencode", "name": "OpenCode Zen", "tier": "free",
+        "base_url": "https://opencode.ai/zen/v1",
+        "signup": "https://opencode.ai/auth",
+        "free_note": "Gratis $0 · Modelos -free activos para OpenCode y coding agéntico.",
+    },
+    {
+        "id": "openrouter", "name": "OpenRouter", "tier": "free",
+        "base_url": "https://openrouter.ai/api/v1",
+        "signup": "https://openrouter.ai/settings/keys",
+        "free_note": "Gratis $0 · Catálogo :free (50 req/día sin saldo, 1000/día con $10).",
+    },
+    {
+        "id": "groq", "name": "Groq", "tier": "free",
+        "base_url": "https://api.groq.com/openai/v1",
+        "signup": "https://console.groq.com/keys",
+        "free_note": "Gratis $0 · Plan gratuito ultrarrápido (Llama 3.3 70B, Qwen3 32B, Kimi K2).",
+    },
+    {
+        "id": "gemini", "name": "Google AI Studio", "tier": "free",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "signup": "https://aistudio.google.com/apikey",
+        "free_note": "Gratis $0 · Gemini 2.5 Flash/Pro con 1M de contexto. Admite multi-clave.",
+    },
+    {
+        "id": "cheaperinference", "name": "CheaperInference", "tier": "free",
+        "base_url": "https://api.cheaperinference.com/v1",
+        "signup": "https://www.cheaperinference.com",
+        "free_note": "Gratis $0 · Nivel gratuito para DeepSeek V4.1 Flash, Nemotron 3.5 y Muse Ember.",
+    },
+    {
+        "id": "runcomputer", "name": "RunComputer", "tier": "free",
+        "base_url": "https://api.runcomputer.id/v1",
+        "signup": "https://runcomputer.id",
+        "free_note": "Gratis $0 · runcomputer.id, DeepSeek V4.1 Flash y SubQ Savant hasta 4M.",
+    },
+    {
+        "id": "cloudflare", "name": "Cloudflare Workers AI", "tier": "free",
+        "base_url": "https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1",
+        "signup": "https://dash.cloudflare.com/?to=/:account/ai/workers-ai",
+        "free_note": "Gratis $0 · 10.000 neurons/día sin costo. Requiere tu Account ID.",
+        "requires_account_id": True,
+    },
+    {
+        "id": "fortytwo", "name": "Fortytwo", "tier": "free",
+        "base_url": "https://api.fortytwo.network/v1",
+        "signup": "https://fortytwo.network",
+        "free_note": "Gratis $0 · Razonamiento swarm gratuito (:free) con Qwen 3.8 y DeepSeek.",
+    },
+    {
+        "id": "huggingface", "name": "Hugging Face", "tier": "free",
+        "base_url": "https://router.huggingface.co/v1",
+        "signup": "https://huggingface.co/settings/tokens",
+        "free_note": "Gratis $0 · HF Inference Providers router con créditos mensuales gratuitos.",
+    },
+    {
+        "id": "nvidia", "name": "NVIDIA NIM", "tier": "free",
+        "base_url": "https://integrate.api.nvidia.com/v1",
+        "signup": "https://build.nvidia.com",
+        "free_note": "Gratis $0 · Créditos gratuitos de desarrollo para DeepSeek R1, Qwen3 y Nemotron.",
+    },
+    {
+        "id": "cerebras", "name": "Cerebras Inference", "tier": "free",
+        "base_url": "https://api.cerebras.ai/v1",
+        "signup": "https://cloud.cerebras.ai",
+        "free_note": "Gratis $0 · 1M tokens/día gratis sin tarjeta y latencia extrema.",
+        "starter_models": [
+            {"id": "qwen-3-32b", "name": "Qwen 3 32B", "context": 131072, "pricing": "free"},
+            {"id": "llama-3.3-70b", "name": "Llama 3.3 70B", "context": 131072, "pricing": "free"},
+        ],
+    },
+    {
+        "id": "sambanova", "name": "SambaNova Cloud", "tier": "free",
+        "base_url": "https://api.sambanova.ai/v1",
+        "signup": "https://cloud.sambanova.ai",
+        "free_note": "Gratis $0 · Tier gratuito sin tarjeta para DeepSeek R1 y Llama 3.3.",
+        "starter_models": [
+            {"id": "DeepSeek-R1-Distill-Llama-70B", "name": "DeepSeek R1 Distill 70B", "context": 131072, "pricing": "free"},
+            {"id": "Meta-Llama-3.3-70B-Instruct", "name": "Llama 3.3 70B Instruct", "context": 131072, "pricing": "free"},
+        ],
+    },
+    {
+        "id": "github", "name": "GitHub Models", "tier": "free",
+        "base_url": "https://models.inference.ai.azure.com",
+        "signup": "https://github.com/settings/tokens",
+        "free_note": "Gratis $0 · Cuota diaria gratuita con tu token personal de GitHub.",
+        "starter_models": [
+            {"id": "DeepSeek-R1", "name": "DeepSeek R1 (GitHub)", "context": 128000, "pricing": "free"},
+            {"id": "gpt-4o", "name": "GPT-4o (GitHub Free)", "context": 128000, "pricing": "free"},
+        ],
+    },
+    {
+        "id": "cohere", "name": "Cohere", "tier": "free",
+        "base_url": "https://api.cohere.ai/compatibility/v1",
+        "signup": "https://dashboard.cohere.com/api-keys",
+        "free_note": "Gratis $0 · Trial key gratuita sin tarjeta para Command A.",
+        "starter_models": [
+            {"id": "command-a-03-2025", "name": "Command A", "context": 256000, "pricing": "free"},
+        ],
+    },
+    {
+        "id": "ollama", "name": "Ollama (Local)", "tier": "free",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "signup": "https://ollama.com/download",
+        "free_note": "Local $0 · Modelos open source en tu equipo sin API key (las APIs cloud siguen primero).",
+        "is_local": True,
+        "starter_models": [
+            {"id": "qwen3:4b", "name": "Qwen3 4B (Local)", "context": 32768, "pricing": "free"},
+            {"id": "qwen2.5-coder:7b", "name": "Qwen 2.5 Coder 7B (Local)", "context": 32768, "pricing": "free"},
+        ],
+    },
+    # Verificar saldo / Opcional
+    {
+        "id": "mistral", "name": "Mistral", "tier": "verify",
+        "base_url": "https://api.mistral.ai/v1",
+        "signup": "https://console.mistral.ai/api-keys",
+        "free_note": "Verificar saldo · Tier Experiment: comprueba si tu cuenta requiere crédito previo.",
+        "starter_models": [
+            {"id": "codestral-latest", "name": "Codestral Latest", "context": 262144, "pricing": "verify"},
+            {"id": "devstral-small-latest", "name": "Devstral Small", "context": 131072, "pricing": "verify"},
+        ],
+    },
+    # Pago / Con saldo (opcionales para el equipo)
+    {
+        "id": "deepseek", "name": "DeepSeek Direct", "tier": "paid",
+        "base_url": "https://api.deepseek.com/v1",
+        "signup": "https://platform.deepseek.com/api_keys",
+        "free_note": "De pago · API oficial muy económica para DeepSeek Chat y Reasoner.",
+        "starter_models": [
+            {"id": "deepseek-chat", "name": "DeepSeek V3 Chat", "context": 128000, "pricing": "paid"},
+            {"id": "deepseek-reasoner", "name": "DeepSeek R1 Reasoner", "context": 128000, "pricing": "paid"},
+        ],
+    },
+    {
+        "id": "openai", "name": "OpenAI", "tier": "paid",
+        "base_url": "https://api.openai.com/v1",
+        "signup": "https://platform.openai.com/api-keys",
+        "free_note": "De pago · Endpoint oficial para GPT-4.1, o3, o4-mini y Codex.",
+        "starter_models": [
+            {"id": "gpt-4.1", "name": "GPT-4.1", "context": 1047576, "pricing": "paid"},
+            {"id": "o4-mini", "name": "o4-mini", "context": 200000, "pricing": "paid"},
+        ],
+    },
+    {
+        "id": "anthropic", "name": "Anthropic", "tier": "paid",
+        "base_url": "https://api.anthropic.com/v1",
+        "signup": "https://console.anthropic.com/settings/keys",
+        "free_note": "De pago · Endpoint OpenAI-compatible oficial para Claude Sonnet y Opus.",
+        "starter_models": [
+            {"id": "claude-sonnet-4-20250514", "name": "Claude Sonnet 4", "context": 200000, "pricing": "paid"},
+        ],
+    },
+    {
+        "id": "moonshot", "name": "Moonshot / Kimi", "tier": "paid",
+        "base_url": "https://api.moonshot.ai/v1",
+        "signup": "https://platform.moonshot.ai/console/api-keys",
+        "free_note": "De pago · API oficial de Kimi K2 para coding y contexto amplio.",
+        "starter_models": [
+            {"id": "kimi-k2-0711-preview", "name": "Kimi K2", "context": 131072, "pricing": "paid"},
+        ],
+    },
+    {
+        "id": "zhipu", "name": "Z.ai / GLM", "tier": "paid",
+        "base_url": "https://api.z.ai/api/paas/v4",
+        "signup": "https://z.ai/manage-apikey/apikey-list",
+        "free_note": "De pago · API oficial de GLM-4.5 / Coding Plan.",
+        "starter_models": [
+            {"id": "glm-4.5", "name": "GLM-4.5", "context": 128000, "pricing": "paid"},
+        ],
+    },
+    {
+        "id": "together", "name": "Together AI", "tier": "paid",
+        "base_url": "https://api.together.xyz/v1",
+        "signup": "https://api.together.xyz/settings/api-keys",
+        "free_note": "De pago · Modelos open-weights dedicados sin límite diario estricto.",
+        "starter_models": [
+            {"id": "Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8", "name": "Qwen3 Coder 480B FP8", "context": 262144, "pricing": "paid"},
+        ],
+    },
+]
+PRESET_MAP = {p["id"]: p for p in PRESETS}
+
 
 def build_index(catalog):
     index, by_model = {}, {}
-    for provider_id, provider in catalog["providers"].items():
-        for model_id, meta in provider["models"].items():
+    for provider_id, provider in catalog.get("providers", {}).items():
+        for model_id, meta in provider.get("models", {}).items():
             alias = f"{provider_id}/{model_id}"
+            workflows = meta.get("workflows")
+            if not isinstance(workflows, list) or not workflows:
+                workflows = detect.infer_workflows(model_id, meta.get("context"), True, provider_id)
             entry = {
-                "alias": alias, "provider": provider_id,
-                "provider_name": provider["name"], "model_id": model_id,
+                "alias": alias,
+                "provider": provider_id,
+                "provider_name": provider["name"],
+                "model_id": model_id,
                 "base_url": provider["base_url"].rstrip("/"),
                 "name": meta.get("name", model_id),
                 "context": meta.get("context"),
+                "pricing": meta.get("pricing", "free"),
+                "workflows": workflows,
             }
             index[alias] = entry
             by_model.setdefault(model_id, []).append(entry)
@@ -53,7 +256,7 @@ INDEX, BY_MODEL = build_index(CATALOG)
 
 def reload_catalog():
     global CATALOG, INDEX, BY_MODEL
-    CATALOG = json.loads(CATALOG_PATH.read_text())
+    CATALOG = control.load_catalog()
     INDEX, BY_MODEL = build_index(CATALOG)
 
 
@@ -95,18 +298,6 @@ def provider_key(provider):
     return keychain.get(provider)
 
 
-PRESETS = [
-    {"id": "openrouter", "name": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "signup": "https://openrouter.ai/settings/keys"},
-    {"id": "groq", "name": "Groq", "base_url": "https://api.groq.com/openai/v1", "signup": "https://console.groq.com/keys"},
-    {"id": "gemini", "name": "Gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "signup": "https://aistudio.google.com/apikey"},
-    {"id": "nvidia", "name": "NVIDIA NIM", "base_url": "https://integrate.api.nvidia.com/v1", "signup": "https://build.nvidia.com"},
-    {"id": "fortytwo", "name": "Fortytwo", "base_url": "https://api.fortytwo.network/v1", "signup": "https://fortytwo.network"},
-    {"id": "cheaperinference", "name": "CheaperInference", "base_url": "https://api.cheaperinference.com/v1", "signup": "https://www.cheaperinference.com"},
-    {"id": "runcomputer", "name": "RunComputer", "base_url": "https://api.runcomputer.id/v1", "signup": "https://runcomputer.id"},
-    {"id": "mistral", "name": "Mistral", "base_url": "https://api.mistral.ai/v1", "signup": "https://console.mistral.ai/api-keys"},
-]
-
-
 class Handler(BaseHTTPRequestHandler):
     server_version = "SelvaAPI"
     sys_version = ""
@@ -114,7 +305,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def _send(self, status, payload, content_type="application/json; charset=utf-8", cookie=False):
+    def _send(self, status, payload, content_type="application/json; charset=utf-8", cookie=False, extra_headers=None):
         if not isinstance(payload, bytes):
             payload = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
         self.send_response(status)
@@ -123,16 +314,31 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy",
-                         "default-src 'self'; script-src 'self'; style-src 'self'; "
-                         "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        for hk, hv in (extra_headers or {}).items():
+            self.send_header(hk, hv)
+        csp = (
+            "default-src 'self'; script-src 'self'; "
+            "style-src 'self' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com; "
+            "img-src 'self' https: data:; "
+            "connect-src 'self'; base-uri 'none'; form-action 'self'"
+        )
+        if not ALLOW_PROXY:
+            csp += "; frame-ancestors 'none'"
+        self.send_header("Content-Security-Policy", csp)
         if cookie:
             token = secrets.token_urlsafe(32)
             with self.server.session_lock:
                 if len(self.server.sessions) >= 64:
                     self.server.sessions.pop(0)
                 self.server.sessions.append(token)
-            self.send_header("Set-Cookie", "selva_api_session=" + token + "; HttpOnly; SameSite=Strict; Path=/")
+            if ALLOW_PROXY and self.headers.get("X-Forwarded-Proto") == "https":
+                cookie_flags = "HttpOnly; SameSite=None; Secure; Path=/"
+            elif ALLOW_PROXY:
+                cookie_flags = "HttpOnly; SameSite=Lax; Path=/"
+            else:
+                cookie_flags = "HttpOnly; SameSite=Strict; Path=/"
+            self.send_header("Set-Cookie", "selva_api_session=" + token + "; " + cookie_flags)
         self.end_headers()
         try:
             self.wfile.write(payload)
@@ -140,7 +346,20 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def _host_ok(self):
-        return self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
+        if ALLOW_PROXY:
+            return True
+        host = (self.headers.get("Host") or "").lower()
+        port = self.server.server_port
+        return host in (f"127.0.0.1:{port}", f"localhost:{port}")
+
+    def _origin_ok(self):
+        if ALLOW_PROXY:
+            return True
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        port = self.server.server_port
+        return origin in (f"http://127.0.0.1:{port}", f"http://localhost:{port}")
 
     def _session_ok(self):
         try:
@@ -152,31 +371,112 @@ class Handler(BaseHTTPRequestHandler):
             return False
 
     def _bearer_ok(self):
-        header = self.headers.get("Authorization", "")
-        if not header.startswith("Bearer "):
-            return False
         expected = keychain.ensure_gateway_token()
-        return hmac.compare_digest(header[7:].encode(), expected.encode())
+        header = self.headers.get("Authorization", "")
+        if header.startswith("Bearer "):
+            return hmac.compare_digest(header[7:].encode(), expected.encode())
+        api_key = self.headers.get("x-api-key", "")
+        if api_key:
+            return hmac.compare_digest(api_key.encode(), expected.encode())
+        return False
+
+    def _allow_paid_fallback(self) -> bool:
+        return bool((CATALOG.get("settings") or {}).get("allow_paid_fallback", False))
 
     def _state(self):
+        allow_paid = self._allow_paid_fallback()
         providers = []
-        for provider_id, provider in CATALOG["providers"].items():
-            secret = keychain.get(provider_id)
+        for provider_id, provider in CATALOG.get("providers", {}).items():
+            hints = keychain.key_hints(provider_id)
+            if not hints:
+                fallback_secret = keychain.get(provider_id)
+                if fallback_secret:
+                    hints = [{"index": 0, "hint": keychain._mask(fallback_secret), "primary": True}]
+            is_local = self._is_local_runtime(provider_id)
+            secret_exists = bool(hints) or is_local
+            preset = PRESET_MAP.get(provider_id, {})
+            base_url = provider.get("base_url", "")
+            models_out = []
+            for model_id, meta in provider.get("models", {}).items():
+                workflows = meta.get("workflows")
+                if not isinstance(workflows, list) or not workflows:
+                    workflows = detect.infer_workflows(model_id, meta.get("context"), True, provider_id)
+                models_out.append({
+                    "alias": f"{provider_id}/{model_id}",
+                    "modelId": model_id,
+                    "name": meta.get("name", model_id),
+                    "context": meta.get("context"),
+                    "pricing": meta.get("pricing", "free"),
+                    "workflows": workflows,
+                    "health": health.state_for(provider_id, model_id),
+                    "verified": not str(meta.get("name", "")).startswith("[VERIFICAR]"),
+                })
+            tier = provider.get("tier") or preset.get("tier")
+            if not tier:
+                if models_out and all(m.get("pricing") == "paid" for m in models_out):
+                    tier = "paid"
+                elif models_out and all(m.get("pricing") == "verify" for m in models_out):
+                    tier = "verify"
+                else:
+                    tier = "free"
             providers.append({
-                "id": provider_id, "name": provider["name"],
-                "has_key": bool(secret),
-                "hint": (secret[:4] + "…" + secret[-4:]) if secret and len(secret) > 12 else None,
-                "models": [
-                    {"alias": f"{provider_id}/{model_id}", "modelId": model_id,
-                     "name": meta.get("name", model_id),
-                     "context": meta.get("context"),
-                     "health": health.state_for(provider_id, model_id),
-                     "verified": not str(meta.get("name", "")).startswith("[VERIFICAR]")}
-                    for model_id, meta in provider["models"].items()
+                "id": provider_id,
+                "name": provider["name"],
+                "base_url": base_url,
+                "tier": tier,
+                "is_local": is_local,
+                "has_logo": bool(logos.provider_logo(provider_id)),
+                "signup": preset.get("signup"),
+                "free_note": preset.get("free_note"),
+                "requires_account_id": bool(preset.get("requires_account_id")),
+                "needs_account_id": "{ACCOUNT_ID}" in base_url,
+                "has_key": secret_exists,
+                "keys_count": len(hints),
+                "key_hints": hints,
+                "hint": hints[0]["hint"] if hints else ("local" if is_local else None),
+                "models": models_out,
+            })
+
+        virtual_routes = []
+        for route in routing.VIRTUAL_ROUTES:
+            candidates = routing.rank_candidates(
+                route["alias"], INDEX, health, self._key_list, allow_paid_fallback=allow_paid
+            )
+            primary = candidates[0] if candidates else None
+            primary_health = health.state_for(primary["provider"], primary["model_id"]) if primary else None
+            virtual_routes.append({
+                **route,
+                "ready_count": len(candidates),
+                "primary_target": primary["alias"] if primary else None,
+                "primary_provider": primary["provider_name"] if primary else None,
+                "primary_health": primary_health,
+                "candidates": [
+                    {
+                        "alias": c["alias"],
+                        "name": c["name"],
+                        "provider": c["provider"],
+                        "provider_name": c["provider_name"],
+                        "pricing": c.get("pricing", "free"),
+                        "context": c.get("context"),
+                        "health": health.state_for(c["provider"], c["model_id"]),
+                    }
+                    for c in candidates[:6]
                 ],
             })
-        return {"providers": providers, "token_ready": bool(keychain.get("gateway-token")),
-                "port": self.server.server_port, "agents": control.agents_state()}
+
+        return {
+            "providers": providers,
+            "virtual_routes": virtual_routes,
+            "workflow_guide": routing.WORKFLOW_GUIDE,
+            "recent_routes": health.recent_routes(),
+            "discovery_sources": control.DISCOVERY_SOURCES,
+            "news_categories": discover_radar.NEWS_CATEGORIES,
+            "settings": {"allow_paid_fallback": allow_paid},
+            "token_ready": bool(keychain.get("gateway-token")),
+            "port": self.server.server_port,
+            "storage_backend": keychain.backend_name(),
+            "agents": control.agents_state(),
+        }
 
     def do_GET(self):
         if not self._host_ok():
@@ -184,6 +484,16 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/":
             panel = (ROOT / "panel.html").read_bytes()
             return self._send(200, panel, "text/html; charset=utf-8", cookie=True)
+        if self.path.startswith("/covers/") and self.path.endswith(".jpg"):
+            cover_name = self.path[len("/covers/"):]
+            if cover_name not in ("open_models.jpg", "coding_agents.jpg", "github_builds.jpg", "genai_marketing.jpg"):
+                return self._send(404, {"error": "Not found"})
+            cover_path = ROOT / "logos" / "covers" / cover_name
+            if not cover_path.is_file():
+                return self._send(404, {"error": "Not found"})
+            return self._send(200, cover_path.read_bytes(), "image/jpeg")
+        if self.path == "/favicon.svg":
+            return self._send(200, logos.favicon(), "image/svg+xml; charset=utf-8")
         if self.path in ("/styles.css", "/app.js"):
             name = self.path.lstrip("/")
             content_type = "text/css; charset=utf-8" if name.endswith(".css") else "text/javascript; charset=utf-8"
@@ -197,46 +507,68 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/providers/available":
             if not self._session_ok():
                 return self._send(403, {"error": "Sesión local requerida"})
-            return self._send(200, {"providers": PRESETS})
+            available = [{**p, "has_logo": bool(logos.provider_logo(p["id"]))} for p in PRESETS]
+            return self._send(200, {"providers": available})
+        if self.path == "/api/discover":
+            if not self._session_ok():
+                return self._send(403, {"error": "Sesión local requerida"})
+            return self._send(200, control.discover_free(CATALOG, self._key_list))
+        if self.path == "/api/news" or self.path.startswith("/api/news?"):
+            if not self._session_ok():
+                return self._send(403, {"error": "Sesión local requerida"})
+            force = "refresh=1" in self.path
+            return self._send(200, discover_radar.fetch_news(CATALOG, force=force))
+        if self.path == "/api/hardware":
+            if not self._session_ok():
+                return self._send(403, {"error": "Sesión local requerida"})
+            return self._send(200, hardware.analyze_machine())
         if self.path.startswith("/agent-logo/") and self.path.endswith(".svg"):
             agent_id = self.path[len("/agent-logo/"):-4]
-            names = {"opencode": "OpenCode", "kilo": "KiloCode", "zcode": "ZCode", "dsh": "DeepSeek Harness"}
-            if agent_id not in names:
+            if agent_id not in logos.AGENT_FILES:
                 return self._send(404, {"error": "Not found"})
-            return self._send(200, logos.agent_logo(agent_id),
-                              logos.agent_content_type(agent_id))
+            return self._send(200, logos.agent_logo(agent_id), logos.agent_content_type(agent_id))
         if self.path.startswith("/brand-logo/"):
-            from urllib.parse import unquote
-            model_id = unquote(self.path[len("/brand-logo/"):])
+            raw_path = self.path[len("/brand-logo/"):]
+            path_part, _, query_part = raw_path.partition("?")
+            model_id = unquote(path_part)
             data = logos.brand_logo(model_id)
-            if not data:
-                return self._send(404, {"error": "Not found"})
-            return self._send(200, data, "image/svg+xml; charset=utf-8")
+            if data:
+                return self._send(200, data, logos.brand_content_type(model_id))
+            prov_id = ""
+            for pair in query_part.split("&"):
+                if pair.startswith("provider="):
+                    prov_id = unquote(pair.split("=", 1)[1])
+                    break
+            if prov_id and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", prov_id):
+                pdata = logos.provider_logo(prov_id)
+                if pdata:
+                    return self._send(200, pdata, logos.content_type(prov_id))
+            return self._send(200, logos.monogram_svg(model_id), "image/svg+xml; charset=utf-8")
         if self.path == "/api/agents":
             if not self._session_ok():
                 return self._send(403, {"error": "Sesión local requerida"})
             return self._send(200, {"agents": control.agents_state()})
         if self.path.startswith("/logo/") and self.path.endswith(".svg"):
             provider_id = self.path[len("/logo/"):-4]
-            if not provider_id.isalnum():
+            if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", provider_id):
                 return self._send(404, {"error": "Not found"})
-            if logos.provider_logo(provider_id) is None:
-                return self._send(404, {"error": "Not found"})
-            # Provider logos render even for brands not yet in the catalog, so
-            # discovery results and model rows can show the maker's mark.
-            return self._send(200, logos.provider_logo(provider_id),
-                              logos.content_type(provider_id))
+            logo_data = logos.provider_logo(provider_id)
+            if logo_data is None:
+                return self._send(200, logos.monogram_svg(provider_id), "image/svg+xml; charset=utf-8")
+            return self._send(200, logo_data, logos.content_type(provider_id))
         if self.path == "/api/token/copy":
             if not self._session_ok():
                 return self._send(403, {"error": "Sesión local requerida"})
             token = keychain.ensure_gateway_token()
-            script = 'set the clipboard to "' + token.replace('"', '') + '"'
-            try:
-                subprocess.run(["osascript", "-e", script], check=True,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return self._send(200, {"ok": True})
-            except Exception:
-                return self._send(500, {"error": "No se pudo copiar"})
+            if sys.platform == "darwin":
+                script = 'set the clipboard to "' + token.replace('"', '') + '"'
+                try:
+                    subprocess.run(["osascript", "-e", script], check=True,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return self._send(200, {"ok": True})
+                except Exception:
+                    pass
+            return self._send(200, {"ok": True, "token": token})
         if self.path == "/api/token":
             if not self._session_ok():
                 return self._send(403, {"error": "Sesión local requerida"})
@@ -246,19 +578,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, {"error": "Sesión local requerida"})
             try:
                 import connect_agents
-                return self._send(200, connect_agents.main())
+                return self._send(200, connect_agents.connect_all())
             except Exception:
                 return self._send(500, {"error": "No se pudieron conectar los agentes"})
         if self.path == "/v1/models":
             if not self._bearer_ok():
                 return self._send(401, {"error": {"message": "Unauthorized", "type": "authentication_error"}})
-            data = [{"id": entry["alias"], "object": "model",
-                     "owned_by": entry["provider"], "name": entry["name"]}
-                    for entry in INDEX.values()]
+            data = [
+                {"id": r["alias"], "object": "model", "owned_by": "selva", "name": r["name"]}
+                for r in routing.VIRTUAL_ROUTES
+            ] + [
+                {"id": entry["alias"], "object": "model", "owned_by": entry["provider"], "name": entry["name"]}
+                for entry in INDEX.values()
+            ]
             return self._send(200, {"object": "list", "data": data})
         return self._send(404, {"error": "Not found"})
 
-    def _read_json(self, limit=2_000_000):
+    def _read_json(self, limit=4_000_000):
         try:
             size = int(self.headers.get("Content-Length", "0"))
         except ValueError:
@@ -272,26 +608,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self._payload = None
-        if self.path == "/api/token/copy":
-            if not self._session_ok() or self.headers.get("X-Selva-Request") != "1":
-                return self._send(403, {"error": "Solicitud local no autorizada"})
-            token = keychain.ensure_gateway_token()
-            script = 'set the clipboard to "' + token.replace('"', '') + '"'
-            try:
-                subprocess.run(["osascript", "-e", script], check=True,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return self._send(200, {"ok": True})
-            except Exception:
-                return self._send(500, {"error": "No se pudo copiar"})
-        if self.path == "/api/agents/connect":
-            if not self._session_ok() or self.headers.get("X-Selva-Request") != "1":
-                return self._send(403, {"error": "Solicitud local no autorizada"})
-            try:
-                import connect_agents
-                return self._send(200, connect_agents.connect_all())
-            except Exception:
-                return self._send(500, {"error": "No se pudieron conectar los agentes"})
-        if self.path == "/v1/chat/completions":
+        if self.path in ("/v1/chat/completions", "/v1/messages"):
             if not self._host_ok():
                 return self._send(403, {"error": "Host no permitido"})
             if not self._bearer_ok():
@@ -304,12 +621,27 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": "JSON inválido"})
             if not isinstance(payload, dict):
                 return self._send(400, {"error": "JSON inválido"})
+            if self.path == "/v1/messages":
+                return self._anthropic_messages(payload)
             return self._chat(payload)
-        origin = f"http://127.0.0.1:{self.server.server_port}"
+
         if (not self._host_ok() or not self._session_ok()
                 or self.headers.get("X-Selva-Request") != "1"
-                or self.headers.get("Origin", origin) != origin):
+                or not self._origin_ok()):
             return self._send(403, {"error": "Solicitud local no autorizada"})
+
+        if self.path == "/api/token/copy":
+            token = keychain.ensure_gateway_token()
+            if sys.platform == "darwin":
+                script = 'set the clipboard to "' + token.replace('"', '') + '"'
+                try:
+                    subprocess.run(["osascript", "-e", script], check=True,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return self._send(200, {"ok": True})
+                except Exception:
+                    pass
+            return self._send(200, {"ok": True, "token": token})
+
         if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
             return self._send(415, {"error": "Formato no permitido"})
         payload = getattr(self, "_payload", None)
@@ -320,40 +652,175 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": "JSON inválido"})
         if not isinstance(payload, dict):
             return self._send(400, {"error": "JSON inválido"})
+
+        if self.path == "/api/agents/connect":
+            try:
+                import connect_agents
+                agent = payload.get("agent")
+                entries = connect_agents.models()
+                token = keychain.ensure_gateway_token()
+                fn_map = {
+                    "opencode": connect_agents.opencode,
+                    "kilo": connect_agents.kilo,
+                    "zcode": connect_agents.zcode,
+                    "dsh": connect_agents.dsh,
+                    "codex": connect_agents.codex,
+                    "claude": connect_agents.claude,
+                }
+                if isinstance(agent, str) and agent in fn_map:
+                    path_written = fn_map[agent](entries, token)
+                    return self._send(200, {"ok": True, "agent": agent, "path": path_written, "models": len(entries)})
+                return self._send(200, connect_agents.connect_all())
+            except Exception:
+                return self._send(500, {"error": "No se pudieron conectar los agentes"})
+
         if self.path == "/api/detect-models":
             try:
                 provider_id = str(payload.get("provider") or "").strip().lower()
                 existing = []
                 if provider_id in CATALOG["providers"]:
                     existing = list(CATALOG["providers"][provider_id]["models"])
-                result = detect.discover(payload.get("base_url"), payload.get("key"), existing)
+                base_url = payload.get("base_url") or (CATALOG["providers"].get(provider_id) or {}).get("base_url")
+                key = payload.get("key") or (keychain.get(provider_id) if provider_id else None)
+                include_paid = bool(payload.get("include_paid"))
+                result = detect.discover(base_url, key, existing, provider_id=provider_id, include_paid=include_paid)
             except ValueError as error:
                 return self._send(400, {"error": str(error), "error_code": "detect_failed"})
             return self._send(200, result)
 
+        if self.path == "/api/providers/sync":
+            provider_id = str(payload.get("provider") or "").strip().lower()
+            provider = CATALOG["providers"].get(provider_id)
+            if not provider:
+                return self._send(400, {"error": "Proveedor desconocido"})
+            base_url = provider.get("base_url", "")
+            if "{ACCOUNT_ID}" in base_url:
+                return self._send(400, {"error": "Configura primero tu Cloudflare Account ID"})
+            key = keychain.get(provider_id)
+            existing = list(provider.get("models", {}))
+            is_paid_prov = provider.get("tier") == "paid"
+            try:
+                result = detect.discover(base_url, key, existing, provider_id=provider_id, include_paid=is_paid_prov)
+            except ValueError as error:
+                return self._send(400, {"error": str(error)})
+            added = 0
+            pool_to_add = result.get("paid") if is_paid_prov and not result.get("free") else result.get("free")
+            for item in (pool_to_add or [])[:12]:
+                mid = item["id"]
+                if mid not in provider["models"]:
+                    provider["models"][mid] = {
+                        "name": str(item.get("name") or mid)[:160],
+                        "context": item.get("context"),
+                        "pricing": item.get("pricing") or ("paid" if is_paid_prov else "free"),
+                        "workflows": item.get("workflows") or ["vibecoding"],
+                    }
+                    added += 1
+            if added:
+                control.save_catalog(CATALOG)
+                reload_catalog()
+            return self._send(200, {
+                "ok": True,
+                "added": added,
+                "available_free": len(result.get("free") or []),
+                "total": result.get("total", 0),
+            })
+
+        if self.path == "/api/providers/cloudflare-account":
+            account_id = str(payload.get("account_id") or "").strip()
+            if not re.fullmatch(r"[a-zA-Z0-9_-]{8,64}", account_id):
+                return self._send(400, {"error": "Account ID de Cloudflare inválido"})
+            if "cloudflare" not in CATALOG["providers"]:
+                return self._send(400, {"error": "Cloudflare no está en el catálogo"})
+            CATALOG["providers"]["cloudflare"]["base_url"] = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"
+            control.save_catalog(CATALOG)
+            reload_catalog()
+            return self._send(200, {"ok": True})
+
         if self.path == "/api/keys":
             provider, secret = payload.get("provider"), payload.get("key")
+            mode = payload.get("mode", "replace")
             if not isinstance(provider, str) or provider not in CATALOG["providers"]:
                 return self._send(400, {"error": "Proveedor desconocido"})
             if not isinstance(secret, str) or not secret.strip():
                 return self._send(400, {"error": "Clave vacía"})
             try:
-                keychain.put(provider, secret.strip())
+                if mode == "append":
+                    count = keychain.add_key(provider, secret.strip())
+                else:
+                    keychain.put(provider, secret.strip())
+                    count = len(keychain.get_keys(provider))
             except Exception:
-                return self._send(500, {"error": "No se pudo guardar en el Llavero"})
-            return self._send(200, {"ok": True})
+                return self._send(500, {"error": "No se pudo guardar la clave"})
+            return self._send(200, {"ok": True, "keys_count": count})
+
+        if self.path == "/api/keys/delete":
+            provider = payload.get("provider")
+            if not isinstance(provider, str) or provider not in CATALOG["providers"]:
+                return self._send(400, {"error": "Proveedor desconocido"})
+            index = payload.get("index")
+            if isinstance(index, int):
+                count = keychain.remove_key_at(provider, index)
+                return self._send(200, {"ok": True, "keys_count": count})
+            keychain.delete(provider)
+            return self._send(200, {"ok": True, "keys_count": 0})
+
         if self.path == "/api/health/check":
             model = payload.get("model") or {}
             provider_id, model_id = model.get("provider"), model.get("id")
             provider = CATALOG["providers"].get(provider_id)
             if not provider or model_id not in provider["models"]:
                 return self._send(400, {"error": "Modelo desconocido"})
-            key = keychain.get(provider_id)
+            if "{ACCOUNT_ID}" in (provider.get("base_url") or ""):
+                return self._send(409, {"error": "Configura primero el Account ID de Cloudflare"})
+            key = keychain.get(provider_id) or ("local" if self._is_local_runtime(provider_id) else None)
             if not key:
                 return self._send(409, {"error": "Falta la clave del proveedor"})
             return self._send(200, health.check_model(provider_id, model_id, provider, key))
+
+        if self.path == "/api/health/check-all":
+            results = {}
+            skipped = 0
+            for provider_id, provider in CATALOG.get("providers", {}).items():
+                key = keychain.get(provider_id) or ("local" if self._is_local_runtime(provider_id) else None)
+                if not key or "{ACCOUNT_ID}" in (provider.get("base_url") or ""):
+                    skipped += len(provider.get("models", {}))
+                    continue
+                for model_id in provider.get("models", {}):
+                    results[f"{provider_id}/{model_id}"] = health.check_model(provider_id, model_id, provider, key)
+            return self._send(200, {"results": results, "checked": len(results), "skipped": skipped})
+
+        if self.path == "/api/hardware/recommend":
+            raw_ram = payload.get("ram_gb")
+            ram_gb = None
+            if raw_ram is not None:
+                if isinstance(raw_ram, bool) or not isinstance(raw_ram, (int, float)) or not (2 <= float(raw_ram) <= 512):
+                    return self._send(400, {"error": "RAM inválida (2 a 512 GB)"})
+                ram_gb = float(raw_ram)
+            unified = payload.get("unified_memory")
+            if unified is not None and not isinstance(unified, bool):
+                return self._send(400, {"error": "unified_memory inválido"})
+            raw_vram = payload.get("vram_gb")
+            vram_gb = None
+            if raw_vram is not None:
+                if isinstance(raw_vram, bool) or not isinstance(raw_vram, (int, float)) or not (1 <= float(raw_vram) <= 512):
+                    return self._send(400, {"error": "VRAM inválida"})
+                vram_gb = float(raw_vram)
+            return self._send(200, hardware.analyze_machine(ram_gb=ram_gb, unified_memory=unified, vram_gb=vram_gb))
+
         if self.path == "/api/discover":
-            return self._send(200, control.discover_free())
+            return self._send(200, control.discover_free(CATALOG, self._key_list))
+
+        if self.path == "/api/news":
+            return self._send(200, discover_radar.fetch_news(CATALOG, force=bool(payload.get("refresh"))))
+
+        if self.path == "/api/settings":
+            allow_paid = payload.get("allow_paid_fallback")
+            if not isinstance(allow_paid, bool):
+                return self._send(400, {"error": "Valor inválido para allow_paid_fallback"})
+            CATALOG.setdefault("settings", {})["allow_paid_fallback"] = allow_paid
+            control.save_catalog(CATALOG)
+            return self._send(200, {"ok": True, "settings": CATALOG["settings"]})
+
         if self.path == "/api/providers":
             try:
                 provider_id, provider = control.validate_provider(payload)
@@ -363,6 +830,17 @@ class Handler(BaseHTTPRequestHandler):
             control.save_catalog(CATALOG)
             reload_catalog()
             return self._send(200, {"ok": True, "provider": provider_id})
+
+        if self.path == "/api/providers/delete":
+            provider_id = payload.get("provider")
+            if not isinstance(provider_id, str) or provider_id not in CATALOG["providers"]:
+                return self._send(400, {"error": "Proveedor desconocido"})
+            CATALOG["providers"].pop(provider_id, None)
+            control.save_catalog(CATALOG)
+            keychain.delete(provider_id)
+            reload_catalog()
+            return self._send(200, {"ok": True})
+
         if self.path == "/api/models":
             provider_id = payload.get("provider")
             model = payload.get("model")
@@ -374,59 +852,173 @@ class Handler(BaseHTTPRequestHandler):
             context = model.get("context")
             if context is not None and (not isinstance(context, int) or context <= 0):
                 return self._send(400, {"error": "Contexto inválido"})
+            workflows = model.get("workflows")
+            if not isinstance(workflows, list) or not workflows:
+                workflows = detect.infer_workflows(model_id, context, True, provider_id)
+            pricing = model.get("pricing") if model.get("pricing") in ("free", "verify", "paid") else "free"
             CATALOG["providers"][provider_id]["models"][model_id] = {
-                "name": str(model.get("name") or model_id)[:160], "context": context}
+                "name": str(model.get("name") or model_id)[:160],
+                "context": context,
+                "pricing": pricing,
+                "workflows": workflows[:6],
+            }
             control.save_catalog(CATALOG)
             reload_catalog()
             return self._send(200, {"ok": True})
-        if self.path == "/api/keys/delete":
-            provider = payload.get("provider")
-            if not isinstance(provider, str) or provider not in CATALOG["providers"]:
-                return self._send(400, {"error": "Proveedor desconocido"})
-            keychain.delete(provider)
+
+        if self.path == "/api/models/delete":
+            provider_id = payload.get("provider")
+            model_id = payload.get("id")
+            provider = CATALOG["providers"].get(provider_id)
+            if not provider or model_id not in provider.get("models", {}):
+                return self._send(400, {"error": "Modelo desconocido"})
+            provider["models"].pop(model_id, None)
+            control.save_catalog(CATALOG)
+            reload_catalog()
             return self._send(200, {"ok": True})
+
         return self._send(404, {"error": "Not found"})
 
+    def _is_local_runtime(self, provider_id: str) -> bool:
+        prov = CATALOG.get("providers", {}).get(provider_id) or {}
+        base = (prov.get("base_url") or "").strip().rstrip("/")
+        return provider_id in detect.LOCAL_RUNTIME_URLS and base in detect.LOCAL_RUNTIME_URLS[provider_id]
+
+    def _key_list(self, provider_id: str) -> list[str]:
+        keys = keychain.get_keys(provider_id)
+        if not keys:
+            single = provider_key(provider_id)
+            if single:
+                return [single]
+            if self._is_local_runtime(provider_id):
+                return ["local"]
+        return keys
+
+    def _run_failover(self, requested_model: str, body_builder, is_anthropic: bool = False):
+        allow_paid = self._allow_paid_fallback()
+        if routing.is_virtual(requested_model):
+            candidates = routing.rank_candidates(
+                requested_model, INDEX, health, self._key_list, allow_paid_fallback=allow_paid
+            )
+            if not candidates:
+                return self._send(503, {"error": {
+                    "message": f"No hay modelos con clave configurada para la ruta {requested_model}",
+                    "type": "provider_key_missing",
+                    "code": "provider_key_missing",
+                }})
+        else:
+            entry = resolve_model(requested_model)
+            if not entry and is_anthropic:
+                # Seamless Claude Code fallback when client sends claude-* without direct mapping
+                candidates = routing.rank_candidates(
+                    "selva/auto-agentic", INDEX, health, self._key_list, allow_paid_fallback=allow_paid
+                )
+                if not candidates:
+                    return self._send(503, {"error": {
+                        "message": "Configura al menos un proveedor con API key para usar Claude Code vía Selva",
+                        "type": "provider_key_missing",
+                    }})
+            elif not entry:
+                return self._send(404, {"error": {"message": "Model not found", "type": "invalid_request_error"}})
+            else:
+                candidates = [entry]
+
+        last_status = 503
+        last_raw = json.dumps({"error": {"message": "Provider key missing", "type": "provider_key_missing",
+                                         "code": "provider_key_missing"}}).encode()
+        attempt = 0
+
+        for candidate in candidates:
+            keys = self._key_list(candidate["provider"])
+            if not keys:
+                continue
+            if "{ACCOUNT_ID}" in candidate["base_url"]:
+                continue
+            try:
+                body = body_builder(candidate)
+            except (ValueError, TypeError, KeyError) as error:
+                return self._send(400, {"error": {"message": str(error), "type": "invalid_request_error"}})
+
+            streaming = body.get("stream") is True
+            for key in keys:
+                attempt += 1
+                started = time.monotonic()
+                request = Request(
+                    candidate["base_url"] + "/chat/completions",
+                    data=json.dumps(body).encode(),
+                    headers={
+                        "Authorization": "Bearer " + key,
+                        "Content-Type": "application/json",
+                        "User-Agent": "SelvaAPI/1.0",
+                        "Accept": "text/event-stream" if streaming else "application/json",
+                    },
+                )
+                try:
+                    with urlopen(request, timeout=300) as response:
+                        ms = int((time.monotonic() - started) * 1000)
+                        health.record_runtime_result(candidate["provider"], candidate["model_id"], response.status, ms)
+                        health.record_route_event(requested_model, candidate["alias"], ms, attempt, True)
+                        if streaming:
+                            self.send_response(response.status)
+                            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                            self.send_header("Cache-Control", "no-store")
+                            self.send_header("X-Selva-Route", candidate["alias"])
+                            self.end_headers()
+                            if is_anthropic:
+                                for frame in routing.iter_openai_sse_to_anthropic_sse(response, requested_model):
+                                    self.wfile.write(frame)
+                                    self.wfile.flush()
+                            else:
+                                while True:
+                                    chunk = response.read(8192)
+                                    if not chunk:
+                                        break
+                                    self.wfile.write(chunk)
+                                    self.wfile.flush()
+                            return
+                        raw = response.read(8_000_000)
+                        if is_anthropic:
+                            oa_json = json.loads(raw)
+                            anth_json = routing.openai_to_anthropic(oa_json, requested_model)
+                            return self._send(200, anth_json, extra_headers={"X-Selva-Route": candidate["alias"]})
+                        return self._send(response.status, raw, extra_headers={"X-Selva-Route": candidate["alias"]})
+                except HTTPError as error:
+                    ms = int((time.monotonic() - started) * 1000)
+                    raw = error.read(65536)
+                    health.record_runtime_result(candidate["provider"], candidate["model_id"], error.code, ms)
+                    last_status = error.code
+                    last_raw = raw
+                    if error.code in (401, 402, 429, 500, 502, 503, 504):
+                        continue
+                    health.record_route_event(requested_model, candidate["alias"], ms, attempt, False)
+                    return self._send(error.code, raw)
+                except (URLError, TimeoutError, OSError):
+                    ms = int((time.monotonic() - started) * 1000)
+                    health.record_runtime_result(candidate["provider"], candidate["model_id"], 0, ms)
+                    last_status = 502
+                    last_raw = json.dumps({"error": {"message": "Upstream failed", "type": "upstream_error"}}).encode()
+                    continue
+
+        health.record_route_event(requested_model, candidates[0]["alias"], 0, attempt, False)
+        return self._send(last_status, last_raw)
+
     def _chat(self, payload):
-        entry = resolve_model(payload.get("model"))
-        if not entry:
-            return self._send(404, {"error": {"message": "Model not found", "type": "invalid_request_error"}})
-        key = provider_key(entry["provider"])
-        if not key:
-            return self._send(503, {"error": {"message": "Provider key missing", "type": "provider_key_missing",
-                                              "code": "provider_key_missing"}})
-        try:
-            body = sanitize(payload, entry["model_id"])
-        except (ValueError, TypeError, KeyError) as error:
-            return self._send(400, {"error": {"message": str(error), "type": "invalid_request_error"}})
-        streaming = body.get("stream") is True
-        request = Request(entry["base_url"] + "/chat/completions",
-                          data=json.dumps(body).encode(),
-                          headers={"Authorization": "Bearer " + key,
-                                   "Content-Type": "application/json",
-                                   "User-Agent": "SelvaAPI/1.0",
-                                   "Accept": "text/event-stream" if streaming else "application/json"})
-        try:
-            with urlopen(request, timeout=300) as response:
-                if streaming:
-                    self.send_response(response.status)
-                    self.send_header("Content-Type", response.headers.get("Content-Type", "text/event-stream"))
-                    self.send_header("Cache-Control", "no-store")
-                    self.end_headers()
-                    while True:
-                        chunk = response.read(8192)
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
-                        self.wfile.flush()
-                    return
-                raw = response.read(8_000_000)
-                return self._send(response.status, raw)
-        except HTTPError as error:
-            raw = error.read(65536)
-            return self._send(error.code, raw)
-        except (URLError, TimeoutError, OSError):
-            return self._send(502, {"error": {"message": "Upstream failed", "type": "upstream_error"}})
+        requested = str(payload.get("model") or "")
+        return self._run_failover(
+            requested,
+            lambda entry: sanitize(payload, entry["model_id"]),
+            is_anthropic=False,
+        )
+
+    def _anthropic_messages(self, payload):
+        requested = str(payload.get("model") or "selva/auto-agentic")
+        if not isinstance(payload.get("messages"), list) or not payload["messages"]:
+            return self._send(400, {"error": {"type": "invalid_request_error", "message": "messages required"}})
+        return self._run_failover(
+            requested,
+            lambda entry: routing.anthropic_to_openai(payload, entry["model_id"]),
+            is_anthropic=True,
+        )
 
 
 def make_server(port=PORT):
@@ -438,9 +1030,12 @@ def make_server(port=PORT):
 
 
 def main():
-    server = make_server()
+    parser = argparse.ArgumentParser(description="Selva API local gateway")
+    parser.add_argument("--port", type=int, default=PORT, help="Port to bind on 127.0.0.1")
+    args, _ = parser.parse_known_args()
+    server = make_server(args.port)
     health.start_background_check(CATALOG, keychain.get)
-    print(f"Selva API: http://127.0.0.1:{server.server_port}")
+    print(f"Selva API: http://127.0.0.1:{server.server_port}", flush=True)
     try:
         server.serve_forever()
     finally:

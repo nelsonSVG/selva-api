@@ -1,4 +1,4 @@
-"""Point OpenCode, KiloCode, ZCode and DeepSeek Harness at Selva API.
+"""Point OpenCode, KiloCode, ZCode, DeepSeek Harness, Codex CLI, and Claude Code at Selva API.
 
 Idempotent. Preserves every other provider and account. Never prints secrets.
 """
@@ -8,17 +8,26 @@ import re
 import tempfile
 from pathlib import Path
 
+import control
 import keychain
+import routing
 
 BASE = "http://127.0.0.1:8768/v1"
+ANTHROPIC_BASE = "http://127.0.0.1:8768"
 PROVIDER = "selva"
 HOME = Path.home()
-CATALOG = json.loads((Path(__file__).resolve().parent / "catalog.json").read_text())
 
 
 def models():
+    catalog = control.load_catalog()
     out = []
-    for provider_id, provider in CATALOG["providers"].items():
+    for route in routing.VIRTUAL_ROUTES:
+        out.append({
+            "id": route["alias"],
+            "name": route["name"],
+            "context": route["context"],
+        })
+    for provider_id, provider in catalog["providers"].items():
         for model_id, meta in provider["models"].items():
             out.append({
                 "id": f"{provider_id}/{model_id}",
@@ -145,6 +154,46 @@ def dsh(entries, token):
     return str(path)
 
 
+def codex(entries, token):
+    path = HOME / ".codex/config.toml"
+    text = path.read_text() if path.exists() else ""
+    selva_block = "\n".join([
+        "[model_providers.selva]",
+        'name = "Selva API"',
+        f'base_url = "{BASE}"',
+        'env_key = "SELVA_API_KEY"',
+        'wire_api = "chat"',
+        "",
+        "[profiles.selva]",
+        'model_provider = "selva"',
+        'model = "selva/auto-agentic"',
+    ])
+    # Replace existing [model_providers.selva] / [profiles.selva] sections cleanly
+    cleaned = re.sub(r"\n?\[model_providers\.selva\][\s\S]*?(?=\n\[|\Z)", "", text)
+    cleaned = re.sub(r"\n?\[profiles\.selva\][\s\S]*?(?=\n\[|\Z)", "", cleaned).strip()
+    new_text = (cleaned + "\n\n" + selva_block).strip() + "\n"
+    atomic_write(path, new_text)
+    atomic_write(HOME / ".codex/.selva-api.env", f"export SELVA_API_KEY={token}\n")
+    return str(path)
+
+
+def claude(entries, token):
+    path = HOME / ".claude/settings.json"
+    try:
+        doc = json.loads(path.read_text()) if path.exists() else {}
+    except (OSError, ValueError):
+        doc = {}
+    if not isinstance(doc, dict):
+        doc = {}
+    env = doc.setdefault("env", {})
+    env["ANTHROPIC_BASE_URL"] = ANTHROPIC_BASE
+    env["ANTHROPIC_AUTH_TOKEN"] = token
+    env.setdefault("ANTHROPIC_MODEL", "selva/auto-agentic")
+    env.setdefault("ANTHROPIC_SMALL_FAST_MODEL", "selva/auto-fast")
+    atomic_write(path, json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
+    return str(path)
+
+
 def connect_all():
     entries = models()
     token = keychain.ensure_gateway_token()
@@ -153,6 +202,8 @@ def connect_all():
         "kilo": kilo(entries, token),
         "zcode": zcode(entries, token),
         "dsh": dsh(entries, token),
+        "codex": codex(entries, token),
+        "claude": claude(entries, token),
         "models": len(entries),
     }
     return results
