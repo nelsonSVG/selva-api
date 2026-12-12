@@ -42,6 +42,9 @@ ALLOWED_FIELDS = {
     "logprobs", "top_logprobs", "n",
 }
 
+STATE_TTL = 20.0
+_STATE_CACHE = [None, None]
+
 PRESETS = [
     # Gratuitos / Sin tarjeta ($0)
     {
@@ -384,6 +387,10 @@ class Handler(BaseHTTPRequestHandler):
         return bool((CATALOG.get("settings") or {}).get("allow_paid_fallback", False))
 
     def _state(self):
+        now = time.monotonic()
+        cached_at, cached = _STATE_CACHE[1] if _STATE_CACHE[1] else (0.0, None)
+        if cached is not None and now - cached_at < STATE_TTL:
+            return cached
         allow_paid = self._allow_paid_fallback()
         providers = []
         for provider_id, provider in CATALOG.get("providers", {}).items():
@@ -464,7 +471,7 @@ class Handler(BaseHTTPRequestHandler):
                 ],
             })
 
-        return {
+        state = {
             "providers": providers,
             "virtual_routes": virtual_routes,
             "workflow_guide": routing.WORKFLOW_GUIDE,
@@ -477,6 +484,9 @@ class Handler(BaseHTTPRequestHandler):
             "storage_backend": keychain.backend_name(),
             "agents": control.agents_state(),
         }
+        _STATE_CACHE[0] = _STATE_CACHE[1]
+        _STATE_CACHE[1] = (time.monotonic(), state)
+        return state
 
     def do_GET(self):
         if not self._host_ok():
@@ -814,6 +824,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, discover_radar.fetch_news(CATALOG, force=bool(payload.get("refresh"))))
 
         if self.path == "/api/settings":
+            _STATE_CACHE[1] = None
             allow_paid = payload.get("allow_paid_fallback")
             if not isinstance(allow_paid, bool):
                 return self._send(400, {"error": "Valor inválido para allow_paid_fallback"})

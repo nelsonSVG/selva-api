@@ -9,6 +9,8 @@ import os
 import re
 import secrets
 import subprocess
+import threading
+import time
 import sys
 import tempfile
 from pathlib import Path
@@ -88,24 +90,45 @@ def _raw_put(account: str, secret: str) -> None:
                                 stderr=subprocess.DEVNULL, check=False)
         if result.returncode != 0:
             raise RuntimeError("keychain write failed")
+        _invalidate()
         return
     data = _read_file_store()
     data[account] = secret
     _write_file_store(data)
+    _invalidate()
+
+
+_CACHE_TTL = 120.0
+_raw_cache: dict[str, tuple[float, str | None]] = {}
+_cache_lock = threading.Lock()
+
+
+def _cache_clear() -> None:
+    with _cache_lock:
+        _raw_cache.clear()
+        globals().get("_keys_cache", {}).clear()
 
 
 def _raw_get(account: str) -> str | None:
     if not _account(account):
         return None
+    now = time.monotonic()
+    with _cache_lock:
+        hit = _raw_cache.get(account)
+        if hit and now - hit[0] < _CACHE_TTL:
+            return hit[1]
     if _is_darwin():
         result = subprocess.run(
             ["security", "find-generic-password", "-s", SERVICE, "-a", account, "-w"],
             capture_output=True, text=True, check=False)
-        if result.returncode != 0:
-            return None
-        return result.stdout.rstrip("\n") or None
-    val = _read_file_store().get(account)
-    return val if isinstance(val, str) and val else None
+        value = result.stdout.rstrip("\n") if result.returncode == 0 else None
+        value = value or None
+    else:
+        stored = _read_file_store().get(account)
+        value = stored if isinstance(stored, str) and stored else None
+    with _cache_lock:
+        _raw_cache[account] = (now, value)
+    return value
 
 
 def _raw_delete(account: str) -> None:
@@ -114,6 +137,7 @@ def _raw_delete(account: str) -> None:
     if _is_darwin():
         subprocess.run(["security", "delete-generic-password", "-s", SERVICE, "-a", account],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        _invalidate()
         return
     data = _read_file_store()
     if account in data:
@@ -163,10 +187,35 @@ def _save_backup_list(provider: str, backups: list[str]) -> None:
     _raw_put(acc, json.dumps(backups, ensure_ascii=False))
 
 
+_keys_cache: dict[str, tuple[float, list[str]]] = {}
+
+
+def cache_clear() -> None:
+    """Public invalidation hook used after catalog or key edits."""
+    _cache_clear()
+    with _cache_lock:
+        _keys_cache.clear()
+
+
+def _invalidate(provider: str | None = None) -> None:
+    """Drop cached reads after a write so the next call sees fresh state."""
+    _cache_clear()
+    with _cache_lock:
+        if provider is None:
+            _keys_cache.clear()
+        else:
+            _keys_cache.pop(provider, None)
+
+
 def get_keys(provider: str) -> list[str]:
     """Return deduplicated list of all configured API keys (primary + backups)."""
     if not _account(provider):
         return []
+    now = time.monotonic()
+    with _cache_lock:
+        hit = _keys_cache.get(provider)
+        if hit and now - hit[0] < _CACHE_TTL:
+            return list(hit[1])
     keys = []
     primary = _raw_get(provider)
     if primary:
@@ -174,6 +223,8 @@ def get_keys(provider: str) -> list[str]:
     for item in _get_backup_list(provider):
         if item not in keys:
             keys.append(item)
+    with _cache_lock:
+        _keys_cache[provider] = (now, list(keys))
     return keys
 
 
@@ -187,6 +238,7 @@ def add_key(provider: str, secret: str) -> int:
     primary = _raw_get(provider)
     if not primary:
         _raw_put(provider, cleaned)
+        _invalidate(provider)
         return len(get_keys(provider))
     if primary == cleaned:
         return len(get_keys(provider))
@@ -194,6 +246,7 @@ def add_key(provider: str, secret: str) -> int:
     if cleaned not in backups:
         backups.append(cleaned)
         _save_backup_list(provider, backups)
+    _invalidate(provider)
     return len(get_keys(provider))
 
 
@@ -208,6 +261,7 @@ def remove_key_at(provider: str, index: int) -> int:
         return 0
     _raw_put(provider, keys[0])
     _save_backup_list(provider, keys[1:])
+    _invalidate(provider)
     return len(keys)
 
 
@@ -219,6 +273,7 @@ def key_hints(provider: str) -> list[dict]:
 def delete(provider: str) -> None:
     _raw_delete(provider)
     _raw_delete(_backup_account(provider))
+    _invalidate(provider)
 
 
 def backend_name() -> str:

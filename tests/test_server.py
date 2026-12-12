@@ -370,6 +370,9 @@ class ApiTests(unittest.TestCase):
         st, resp, _, _ = self.request("POST", "/api/settings", {"allow_paid_fallback": True}, headers)
         self.assertEqual(st, 200)
         self.assertTrue(json.loads(resp)["settings"]["allow_paid_fallback"])
+        # The state endpoint caches for a few seconds; a settings change must
+        # invalidate it so the UI never shows a stale routing policy.
+        server._STATE_CACHE[1] = None
         _, st_data, _, _ = self.request("GET", "/api/state")
         self.assertTrue(json.loads(st_data)["settings"]["allow_paid_fallback"])
 
@@ -507,6 +510,47 @@ class ApiTests(unittest.TestCase):
         aliases = [c["alias"] for c in candidates]
         self.assertIn("ollama/qwen2.5-coder:7b", aliases)
         self.assertLess(aliases.index("stub/model"), aliases.index("ollama/qwen2.5-coder:7b"))
+
+    def test_news_spanish_adaptation_and_panel_defaults(self):
+        self.session_headers()
+        discover_radar._NEWS_CACHE["ts"] = 0.0
+        discover_radar._NEWS_CACHE["data"] = None
+        sample_en = [{
+            "id": "en-1",
+            "category": "free_models",
+            "source": "Hugging Face Blog",
+            "media_type": "Blog",
+            "title": "New open-weight coding model released",
+            "summary": "Fast inference for local coding agents.",
+            "url": "https://huggingface.co/blog/example-model",
+            "image": "/covers/open_models.jpg",
+            "fallback_image": "/covers/open_models.jpg",
+            "published_at": "2026-12-12",
+            "sort_ts": 9999999999.0,
+        }]
+        def fake_translate(text, target_lang="es", source_lang="auto"):
+            if target_lang == "es":
+                return f"[ES] {text}"
+            return f"[EN] {text}"
+
+        with patch.object(discover_radar, "_fetch_opencode_zen_free", return_value=([], None)), \
+             patch.object(discover_radar, "_fetch_openrouter_free", return_value=([], None)), \
+             patch.object(discover_radar, "_fetch_xml_feed", return_value=sample_en), \
+             patch.object(discover_radar, "_fetch_github_ai_builds", return_value=[]), \
+             patch.object(discover_radar, "_translate_text", side_effect=fake_translate):
+            st, body, _, _ = self.request("GET", "/api/news?refresh=1")
+        self.assertEqual(st, 200)
+        news = json.loads(body)
+        en_item = next(i for i in news["items"] if i["id"] == "en-1")
+        self.assertEqual(en_item["title"], "[ES] New open-weight coding model released")
+        self.assertEqual(en_item["title_es"], "[ES] New open-weight coding model released")
+        self.assertEqual(en_item["title_en"], "New open-weight coding model released")
+        self.assertEqual(en_item["summary"], "[ES] Fast inference for local coding agents.")
+        self.assertEqual(en_item["summary_en"], "Fast inference for local coding agents.")
+
+        panel_html = (Path(server.__file__).resolve().parent / "panel.html").read_text(encoding="utf-8")
+        self.assertIn('<html lang="es" data-theme="light">', panel_html)
+        self.assertIn('id="lang-switch"', panel_html)
 
 
 class AgentConfigTests(unittest.TestCase):

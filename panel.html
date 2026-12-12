@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="es" data-theme="dark">
+<html lang="es" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -94,11 +94,15 @@
           <span class="workspace-crumb" id="workspace-crumb">Inicio · Conexión y agentes</span>
         </div>
         <div class="workspace-actions">
+          <div class="lang-switch" id="lang-switch" role="group" aria-label="Idioma de la plataforma">
+            <button type="button" class="lang-btn active" data-lang="es" aria-pressed="true">ES</button>
+            <button type="button" class="lang-btn" data-lang="en" aria-pressed="false">EN</button>
+          </div>
           <button
             type="button"
             class="theme-toggle"
             id="theme-toggle"
-            aria-label="Cambiar a modo claro"
+            aria-label="Cambiar a modo oscuro"
             title="Cambiar tema claro u oscuro"
           >
             <svg class="theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true">
@@ -108,7 +112,7 @@
             <svg class="theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/>
             </svg>
-            <span id="theme-toggle-label">Modo claro</span>
+            <span id="theme-toggle-label">Modo oscuro</span>
           </button>
         </div>
       </header>

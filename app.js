@@ -1,4 +1,6 @@
 const state = {
+  lang: "es",
+  activeView: "connection",
   providers: [],
   agents: [],
   virtualRoutes: [],
@@ -87,23 +89,48 @@ const DARK_TILE_MODEL_KEYS = [
   "glm",
 ];
 
-const WORKFLOW_LABELS = {
-  agentic: "Agéntico",
-  vibecoding: "Vibecoding",
-  reasoning: "Razonamiento",
-  fast: "Rápido",
-  long_context: "Contexto largo",
-  multimodal: "Multimodal",
+const WORKFLOW_LABELS_I18N = {
+  es: {
+    agentic: "Agéntico",
+    vibecoding: "Vibecoding",
+    reasoning: "Razonamiento",
+    fast: "Rápido",
+    long_context: "Contexto largo",
+    multimodal: "Multimodal",
+  },
+  en: {
+    agentic: "Agentic",
+    vibecoding: "Vibecoding",
+    reasoning: "Reasoning",
+    fast: "Fast",
+    long_context: "Long context",
+    multimodal: "Multimodal",
+  },
+};
+let WORKFLOW_LABELS = WORKFLOW_LABELS_I18N.es;
+
+const VIEW_CRUMBS_I18N = {
+  es: {
+    connection: "Inicio · Conexión y agentes",
+    providers: "Proveedores · Claves y rotación",
+    workflows: "Rutas y Guía · Failover automático",
+    models: "Modelos · Catálogo y salud",
+    discover: "Descubrir · Radar gratuito y Revista IA",
+    hardware: "Equipo Local · Hardware y modelos offline",
+  },
+  en: {
+    connection: "Home · Connection & agents",
+    providers: "Providers · Keys & rotation",
+    workflows: "Routes & Guide · Auto failover",
+    models: "Models · Catalog & health",
+    discover: "Discover · Free Radar & AI Magazine",
+    hardware: "Local Machine · Hardware & offline models",
+  },
 };
 
-const VIEW_CRUMBS = {
-  connection: "Inicio · Conexión y agentes",
-  providers: "Proveedores · Claves y rotación",
-  workflows: "Rutas y Guía · Failover automático",
-  models: "Modelos · Catálogo y salud",
-  discover: "Descubrir · Radar gratuito y Revista IA",
-  hardware: "Equipo Local · Hardware y modelos offline",
-};
+function t(es, en) {
+  return state.lang === "en" ? en : es;
+}
 
 const $ = (selector) => document.querySelector(selector);
 
@@ -179,7 +206,7 @@ async function copyText(text) {
 /* Theme & Sidebar Shell Controls */
 
 function applyTheme(theme) {
-  const next = theme === "light" ? "light" : "dark";
+  const next = theme === "dark" ? "dark" : "light";
   document.documentElement.dataset.theme = next;
   try {
     localStorage.setItem("selva_theme", next);
@@ -189,25 +216,213 @@ function applyTheme(theme) {
   const btn = $("#theme-toggle");
   const lbl = $("#theme-toggle-label");
   if (btn && lbl) {
-    const toLight = next === "dark";
-    lbl.textContent = toLight ? "Modo claro" : "Modo oscuro";
-    btn.setAttribute("aria-label", toLight ? "Cambiar a modo claro" : "Cambiar a modo oscuro");
+    const toDark = next === "light";
+    lbl.textContent = toDark ? t("Modo oscuro", "Dark mode") : t("Modo claro", "Light mode");
+    btn.setAttribute("aria-label", toDark ? t("Cambiar a modo oscuro", "Switch to dark mode") : t("Cambiar a modo claro", "Switch to light mode"));
+    btn.setAttribute("title", t("Cambiar tema claro u oscuro", "Switch light or dark theme"));
+  }
+}
+
+const STATIC_EN_TEXT = [
+  [".mark-text em", "SELVA Team · Gateway"],
+  ['.rail-link[data-view="connection"] .nav-label', "Home"],
+  ['.rail-link[data-view="providers"] .nav-label', "Providers"],
+  ['.rail-link[data-view="workflows"] .nav-label', "Routes & Guide"],
+  ['.rail-link[data-view="models"] .nav-label', "Models"],
+  ['.rail-link[data-view="discover"] .nav-label', "Discover"],
+  ['.rail-link[data-view="hardware"] .nav-label', "Local Machine"],
+  ["#view-connection .page-head h1", "A local gateway for\nthe entire SELVA team.", true],
+  ["#view-connection .page-head .lede", "Connect OpenCode, Claude Code, Codex, KiloCode, ZCode, and Antigravity to a single local URL prioritizing free no-card quotas and automatic failover."],
+  [".flow-step:nth-of-type(1) strong", "Providers & key pool"],
+  [".flow-step:nth-of-type(1) .link-btn", "Configure"],
+  [".flow-step:nth-of-type(3) strong", "Smart routes & health"],
+  [".flow-step:nth-of-type(3) .link-btn", "View guide"],
+  [".flow-step:nth-of-type(5) strong", "Team agents"],
+  ["#flow-connect-btn", "Connect all"],
+  ["#credentials-title", "Gateway credentials"],
+  ["#toggle-curl", "Show curl examples"],
+  ['button[data-copy="base-url"]', "Copy URL"],
+  ['button[data-copy="anthropic-url"]', "Copy URL"],
+  ["#copy-token", "Copy key"],
+  ["#copy-curl", "Copy command"],
+  [".wire-note", "Use selva/auto-agentic or selva/auto-vibecoding in your agents to automatically switch providers when a free quota hits 429."],
+  ["#agents-title", "Development agents"],
+  ["#view-connection .block-head .block-sub", "OpenCode is the primary agent for the SELVA team. Sync each tool without overwriting other accounts."],
+  ["#connect-agents", "Connect all"],
+  ["#view-providers .page-head h1", "Providers & rotation"],
+  ["#view-providers .page-head .lede", "Prioritize providers with free models and quotas without upfront balance (OpenCode Zen, OpenRouter, Groq, Gemini, CheaperInference, RunComputer, Cloudflare, Fortytwo, Hugging Face, NVIDIA). You can also add paid providers, local Ollama, or custom endpoints."],
+  ["#toggle-add", "Add provider"],
+  ['.prov-tier-btn[data-tier-filter="all"]', "All"],
+  ['.prov-tier-btn[data-tier-filter="free"]', "Free ($0)"],
+  ['.prov-tier-btn[data-tier-filter="paid_verify"]', "Paid / Verify"],
+  ["#view-workflows .page-head h1", "Workflows & routes guide"],
+  ["#view-workflows .page-head .lede", "Choose what you are working on today. Selva prioritizes the healthiest free cloud APIs and automatically fails over across keys and providers."],
+  ['#view-workflows .page-head button[data-jump="providers"]', "Manage keys"],
+  [".policy-copy strong", "Strict free-quota priority ($0 first)"],
+  ["#policy-status-text", "Routes selva/auto-* use only free or zero-cost quota models. Paid models remain direct-call only."],
+  [".switch-row span", "Allow paid fallback if free models fail"],
+  ["#virtual-routes-title", "Virtual failover aliases (selva/auto-*)"],
+  ["#view-workflows .block-head .block-sub", "Copy any of these aliases into OpenCode, KiloCode, ZCode, Codex, or Claude Code."],
+  ["#view-models .page-head h1", "Models"],
+  ["#view-models .page-head .lede", "Each row shows whether the model is free ($0), verify-balance, or paid, along with ideal workflows, context window, and real latency."],
+  ["#check-all-models", "Check all"],
+  ['#model-provider-filter option[value="all"]', "All providers"],
+  ['#model-workflow-filter option[value="all"]', "All workflows"],
+  ['#model-workflow-filter option[value="agentic"]', "Agentic"],
+  ['#model-workflow-filter option[value="vibecoding"]', "Vibecoding"],
+  ['#model-workflow-filter option[value="reasoning"]', "Reasoning"],
+  ['#model-workflow-filter option[value="fast"]', "Fast"],
+  ['#model-workflow-filter option[value="long_context"]', "Long context"],
+  ['#model-workflow-filter option[value="multimodal"]', "Multimodal"],
+  ['#model-pricing-filter option[value="all"]', "All pricing"],
+  ['#model-pricing-filter option[value="free"]', "Free only ($0)"],
+  ['#model-pricing-filter option[value="verify"]', "Verify balance"],
+  ['#model-pricing-filter option[value="paid"]', "Paid"],
+  ['.health-filter-btn[data-health-filter="all"]', "All"],
+  ['.health-filter-btn[data-health-filter="ok"]', "Healthy"],
+  ['.health-filter-btn[data-health-filter="issue"]', "Failing"],
+  ['.health-filter-btn[data-health-filter="unknown"]', "Untested"],
+  ["#view-models thead th:nth-child(1)", "Model"],
+  ["#view-models thead th:nth-child(2)", "Provider"],
+  ["#view-models thead th:nth-child(3)", "Context"],
+  ["#view-models thead th:nth-child(4)", "Status"],
+  ["#view-models thead th:nth-child(5)", "Actions"],
+  ["#view-discover .page-head h1", "Discovery Agent & AI Radar"],
+  ["#view-discover .page-head .lede", "Detect new free providers and models live, inspect what each provider offers on click, and follow open-source releases by category."],
+  ["#run-discover", "Refresh radar"],
+  ["#discover-providers-title", "Discovered free providers"],
+  ["#view-discover .block:nth-of-type(1) .block-sub", "Click any provider or 'View models' to inspect its free catalog and ideal use cases before adding it to your pool."],
+  ["#discover-models-title", "Live free & Open Source models"],
+  ['.disc-filter-btn[data-disc-filter="all"]', "All"],
+  ['.disc-filter-btn[data-disc-filter="new"]', "Recent"],
+  ['.disc-filter-btn[data-disc-filter="agentic"]', "Agentic"],
+  ['.disc-filter-btn[data-disc-filter="vibecoding"]', "Vibecoding"],
+  ['.disc-filter-btn[data-disc-filter="reasoning"]', "Reasoning"],
+  ["#news-title", "AI News & Open Source Releases"],
+  ["#refresh-news", "Refresh news"],
+  ["#view-discover .block:nth-of-type(4) h2", "Monitored sources, forums & communities"],
+  ["#view-hardware .page-head h1", "Local Machine & Open Source Models"],
+  ["#view-hardware .page-head .lede", "Analyze your laptop's memory and GPU (e.g. 8 GB MacBook Air or 16 GB MacBook) to see which open-source models run offline with Ollama while still prioritizing free cloud APIs."],
+  ["#hw-add-ollama", "Add local Ollama"],
+  ["#view-hardware .policy-copy strong", "SELVA Priority: Free cloud APIs first"],
+  ["#hw-api-advice", "On 8 GB and 16 GB RAM laptops, calling OpenCode Zen, OpenRouter, Groq, Gemini, or Cerebras gives you 70B-671B models without heating up your machine. Use local Ollama only for offline backup or full privacy."],
+  ['#view-hardware .policy-bar button[data-jump="providers"]', "View free APIs"],
+  ["#hw-spec-title", "Hardware diagnostics"],
+  ["#hw-refresh-btn", "Re-scan machine"],
+  [".preset-heading", "Simulate team laptop profile"],
+  [".hw-custom-label", "Custom RAM (GB)"],
+  ['#hw-custom-form button[type="submit"]', "Simulate"],
+  ["#hw-models-title", "Compatible open-source models to install"],
+  ['.hw-fit-btn[data-hw-fit="all"]', "All"],
+  ['.hw-fit-btn[data-hw-fit="optimal"]', "Smooth only"],
+  ['.hw-fit-btn[data-hw-fit="usable"]', "Smooth + Tight"],
+  ["#pd-cancel", "Close"],
+  ["#pd-add-provider", "Add provider"],
+  ["#modal-title", "Add provider"],
+  ["#modal-cancel", "Cancel"],
+  ["#modal-save", "Save provider"],
+  ["#detect-models", "Detect models"],
+  ["#confirm-cancel", "Cancel"],
+];
+
+function applyStaticI18n(lang) {
+  for (const [selector, enVal, multiline] of STATIC_EN_TEXT) {
+    const node = document.querySelector(selector);
+    if (!node) continue;
+    if (multiline) {
+      if (node.dataset.i18nEsHtml === undefined) {
+        node.dataset.i18nEsHtml = node.innerHTML;
+      }
+      node.innerHTML = lang === "en" ? enVal.replace("\n", "<br>") : node.dataset.i18nEsHtml;
+    } else {
+      if (node.dataset.i18nEs === undefined) {
+        node.dataset.i18nEs = node.textContent;
+      }
+      node.textContent = lang === "en" ? enVal : node.dataset.i18nEs;
+    }
+  }
+  const search = $("#model-search");
+  if (search) {
+    if (search.dataset.i18nPhEs === undefined) search.dataset.i18nPhEs = search.placeholder;
+    search.placeholder = lang === "en" ? "Search by model, alias, or provider…" : search.dataset.i18nPhEs;
+  }
+  const revealBtn = $("#reveal-token");
+  if (revealBtn) {
+    revealBtn.textContent = state.tokenRevealed ? t("Ocultar", "Hide") : t("Mostrar", "Show");
+  }
+}
+
+function applyLanguage(lang, rerender = true) {
+  const next = lang === "en" ? "en" : "es";
+  state.lang = next;
+  WORKFLOW_LABELS = WORKFLOW_LABELS_I18N[next];
+  document.documentElement.lang = next;
+  try {
+    localStorage.setItem("selva_lang", next);
+  } catch {
+    /* ignore */
+  }
+  for (const btn of document.querySelectorAll(".lang-btn")) {
+    const active = btn.dataset.lang === next;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
+  applyStaticI18n(next);
+  applyTheme(document.documentElement.dataset.theme || "light");
+  const crumb = $("#workspace-crumb");
+  if (crumb && VIEW_CRUMBS_I18N[next][state.activeView]) {
+    crumb.textContent = VIEW_CRUMBS_I18N[next][state.activeView];
+  }
+  if (rerender) {
+    renderFlowSummary();
+    renderConnection();
+    renderAgents();
+    renderWorkflows();
+    renderProviders();
+    renderModels();
+    if (state.discoverData) {
+      renderDiscoverProviders();
+      renderDiscoverModels();
+    }
+    if (state.newsData) {
+      renderNews();
+    }
+    if (state.hardwareData) {
+      renderHardware();
+    }
+    const count = state.providers.reduce((total, p) => total + p.models.length, 0);
+    const statusLabel = $("#status .state-label");
+    if (statusLabel && !$("#status").classList.contains("error")) {
+      statusLabel.textContent = t(`Activo · ${count} modelos`, `Active · ${count} models`);
+    }
   }
 }
 
 function setupThemeAndRail() {
-  let savedTheme = "dark";
+  let savedLang = "es";
   try {
-    savedTheme = localStorage.getItem("selva_theme") || "dark";
+    savedLang = localStorage.getItem("selva_lang") || "es";
   } catch {
-    savedTheme = "dark";
+    savedLang = "es";
+  }
+  applyLanguage(savedLang, false);
+
+  for (const btn of document.querySelectorAll(".lang-btn")) {
+    btn.addEventListener("click", () => applyLanguage(btn.dataset.lang || "es", true));
+  }
+
+  let savedTheme = "light";
+  try {
+    savedTheme = localStorage.getItem("selva_theme") || "light";
+  } catch {
+    savedTheme = "light";
   }
   applyTheme(savedTheme);
 
   const themeBtn = $("#theme-toggle");
   if (themeBtn) {
     themeBtn.addEventListener("click", () => {
-      const current = document.documentElement.dataset.theme === "light" ? "light" : "dark";
+      const current = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
       applyTheme(current === "light" ? "dark" : "light");
     });
   }
@@ -364,9 +579,9 @@ function safeHttpsUrl(url) {
 }
 
 function tierLabel(tier) {
-  if (tier === "paid") return "De pago";
-  if (tier === "verify") return "Verificar saldo";
-  return "Gratis $0";
+  if (tier === "paid") return t("De pago", "Paid");
+  if (tier === "verify") return t("Verificar saldo", "Verify balance");
+  return t("Gratis $0", "Free $0");
 }
 
 function tierClass(tier) {
@@ -400,6 +615,7 @@ function createLogoFrame({ src, fallbackSrc, label, tileMode = "tile-light", siz
 }
 
 function switchView(viewId) {
+  state.activeView = viewId;
   for (const button of document.querySelectorAll(".rail-link")) {
     button.classList.toggle("active", button.dataset.view === viewId);
   }
@@ -407,8 +623,9 @@ function switchView(viewId) {
     view.hidden = view.id !== "view-" + viewId;
   }
   const crumb = $("#workspace-crumb");
-  if (crumb && VIEW_CRUMBS[viewId]) {
-    crumb.textContent = VIEW_CRUMBS[viewId];
+  const crumbs = VIEW_CRUMBS_I18N[state.lang] || VIEW_CRUMBS_I18N.es;
+  if (crumb && crumbs[viewId]) {
+    crumb.textContent = crumbs[viewId];
   }
   if (viewId === "discover") {
     if (!state.discoverLoaded && !state.discoverLoading) {
@@ -501,11 +718,11 @@ function renderFlowSummary() {
   const connectedAgents = state.agents.filter((a) => a.status === "connected").length;
   const totalAgents = state.agents.length || 7;
 
-  $("#flow-providers-summary").textContent = `${keyedProviders} de ${totalProviders} con clave`;
+  $("#flow-providers-summary").textContent = t(`${keyedProviders} de ${totalProviders} con clave`, `${keyedProviders} of ${totalProviders} with key`);
   $("#flow-models-summary").textContent = checkedOk > 0
-    ? `${totalModels} modelos · ${checkedOk} operativos`
-    : `${totalModels} modelos · 6 rutas auto`;
-  $("#flow-agents-summary").textContent = `${connectedAgents} de ${totalAgents} conectados`;
+    ? t(`${totalModels} modelos · ${checkedOk} operativos`, `${totalModels} models · ${checkedOk} healthy`)
+    : t(`${totalModels} modelos · 6 rutas auto`, `${totalModels} models · 6 auto routes`);
+  $("#flow-agents-summary").textContent = t(`${connectedAgents} de ${totalAgents} conectados`, `${connectedAgents} of ${totalAgents} connected`);
 
   $("#nav-count-agents").textContent = `${connectedAgents}/${totalAgents}`;
   $("#nav-count-routes").textContent = String(state.virtualRoutes.length || 6);
@@ -1250,11 +1467,11 @@ async function load() {
     }
 
     const count = state.providers.reduce((total, p) => total + p.models.length, 0);
-    $("#status .state-label").textContent = `Activo · ${count} modelos`;
+    $("#status .state-label").textContent = t(`Activo · ${count} modelos`, `Active · ${count} models`);
     $("#status").classList.remove("error");
     $("#storage-backend").textContent = state.storageBackend;
   } catch {
-    $("#status .state-label").textContent = "Sin conexión";
+    $("#status .state-label").textContent = t("Sin conexión", "Offline");
     $("#status").classList.add("error");
   }
 }
@@ -2041,13 +2258,31 @@ async function runDiscover(forceNotify = true) {
   }
 }
 
-const NEWS_CAT_LABELS = {
-  free_models: "Modelos Gratis y Open Source",
-  coding_agents: "Agentes y By Code",
-  vibecoding: "Vibecoding y UI",
-  github_builds: "GitHub y Productos IA",
-  genai_marketing: "GenAI, Marketing e Ideas",
-  budgets: "Cuotas y Proveedores",
+const NEWS_CAT_LABELS_I18N = {
+  es: {
+    free_models: "Modelos Gratis y Open Source",
+    coding_agents: "Agentes y By Code",
+    vibecoding: "Vibecoding y UI",
+    github_builds: "GitHub y Productos IA",
+    genai_marketing: "GenAI, Marketing e Ideas",
+    budgets: "Cuotas y Proveedores",
+  },
+  en: {
+    free_models: "Free & Open Source Models",
+    coding_agents: "Coding Agents & CLI",
+    vibecoding: "Vibecoding & UI",
+    github_builds: "GitHub & AI Builds",
+    genai_marketing: "GenAI, Marketing & Ideas",
+    budgets: "Quotas & Providers",
+  },
+};
+
+const MEDIA_TYPE_EN = {
+  "Artículo": "Article",
+  "Modelo Gratis": "Free Model",
+  "Cuotas": "Quotas",
+  "Revista": "Magazine",
+  "Foro": "Forum",
 };
 
 function renderNews() {
@@ -2059,17 +2294,18 @@ function renderNews() {
   feed.replaceChildren();
 
   const cats = state.newsData?.categories || state.newsCategories || [
-    { id: "all", label: "Portada" },
-    { id: "free_models", label: "Modelos Gratis y Open Source" },
-    { id: "coding_agents", label: "Agentes y By Code" },
-    { id: "vibecoding", label: "Vibecoding y UI" },
-    { id: "github_builds", label: "GitHub y Productos IA" },
-    { id: "genai_marketing", label: "GenAI, Marketing e Ideas" },
-    { id: "budgets", label: "Cuotas y Proveedores" },
+    { id: "all", label: "Portada", label_en: "Front Page" },
+    { id: "free_models", label: "Modelos Gratis y Open Source", label_en: "Free & Open Source Models" },
+    { id: "coding_agents", label: "Agentes y By Code", label_en: "Coding Agents & CLI" },
+    { id: "vibecoding", label: "Vibecoding y UI", label_en: "Vibecoding & UI" },
+    { id: "github_builds", label: "GitHub y Productos IA", label_en: "GitHub & AI Builds" },
+    { id: "genai_marketing", label: "GenAI, Marketing e Ideas", label_en: "GenAI, Marketing & Ideas" },
+    { id: "budgets", label: "Cuotas y Proveedores", label_en: "Quotas & Providers" },
   ];
 
   for (const cat of cats) {
-    const btn = el("button", "wf-tab" + (cat.id === state.newsCategory ? " active" : ""), cat.label);
+    const catLabel = state.lang === "en" ? (cat.label_en || NEWS_CAT_LABELS_I18N.en[cat.id] || cat.label) : cat.label;
+    const btn = el("button", "wf-tab" + (cat.id === state.newsCategory ? " active" : ""), catLabel);
     btn.type = "button";
     btn.setAttribute("role", "tab");
     btn.setAttribute("aria-selected", String(cat.id === state.newsCategory));
@@ -2082,7 +2318,10 @@ function renderNews() {
 
   if (!state.newsData) {
     const empty = el("div", "empty-box");
-    empty.append(el("strong", "", "Cargando revista IA SELVA…"), el("p", "", "Consultando YouTube, Reddit, Gizmodo, Hugging Face, GitHub, OpenCode y OpenRouter."));
+    empty.append(
+      el("strong", "", t("Cargando revista IA SELVA…", "Loading SELVA AI Magazine…")),
+      el("p", "", t("Consultando YouTube, Reddit, Gizmodo, Hugging Face, GitHub, OpenCode y OpenRouter.", "Fetching YouTube, Reddit, Gizmodo, Hugging Face, GitHub, OpenCode, and OpenRouter.")),
+    );
     feed.append(empty);
     return;
   }
@@ -2093,18 +2332,33 @@ function renderNews() {
     : allItems.filter((item) => item.category === state.newsCategory);
 
   if (metaEl && state.newsData.updated_at) {
-    metaEl.textContent = `Edición (${state.newsData.updated_at.slice(0, 10)}) · ${filtered.length} historias de YouTube, Reddit, GitHub, Gizmodo y Open Source`;
+    const dateStr = state.newsData.updated_at.slice(0, 10);
+    metaEl.textContent = t(
+      `Edición (${dateStr}) · ${filtered.length} historias de YouTube, Reddit, GitHub, Gizmodo y Open Source`,
+      `Edition (${dateStr}) · ${filtered.length} stories from YouTube, Reddit, GitHub, Gizmodo & Open Source`,
+    );
+  } else if (metaEl) {
+    metaEl.textContent = t(
+      "Lanzamientos de modelos, agentes CLI y cambios de cuotas relevantes para el uso diario de SELVA.",
+      "Model launches, CLI agents, and quota updates relevant for daily SELVA use.",
+    );
   }
 
   if (!filtered.length) {
     const empty = el("div", "empty-box");
-    empty.append(el("strong", "", "Sin historias en esta sección"), el("p", "", "Selecciona «Portada» o pulsa «Actualizar noticias»."));
+    empty.append(
+      el("strong", "", t("Sin historias en esta sección", "No stories in this section")),
+      el("p", "", t("Selecciona «Portada» o pulsa «Actualizar noticias».", "Select «Front Page» or click «Refresh news».")),
+    );
     feed.append(empty);
     return;
   }
 
   const existing = existingModelSet();
+  const catMap = NEWS_CAT_LABELS_I18N[state.lang] || NEWS_CAT_LABELS_I18N.es;
   filtered.forEach((item, idx) => {
+    const itemTitle = state.lang === "en" ? (item.title_en || item.title) : (item.title_es || item.title);
+    const itemSummary = state.lang === "en" ? (item.summary_en || item.summary) : (item.summary_es || item.summary);
     const card = el("article", idx === 0 ? "news-item featured" : "news-item");
     const safeHref = safeHttpsUrl(item.url);
 
@@ -2122,7 +2376,7 @@ function renderNews() {
     }
     const img = document.createElement("img");
     img.className = "news-cover";
-    img.alt = item.title || "";
+    img.alt = itemTitle || "";
     img.loading = idx === 0 ? "eager" : "lazy";
     img.referrerPolicy = "no-referrer";
     img.src = coverSrc;
@@ -2145,38 +2399,39 @@ function renderNews() {
         : (item.category === "github_builds"
           ? "cat-github"
           : (item.category === "genai_marketing" ? "cat-genai" : "")));
-    kicker.append(el("span", `news-cat ${catCls}`.trim(), NEWS_CAT_LABELS[item.category] || item.category));
+    kicker.append(el("span", `news-cat ${catCls}`.trim(), catMap[item.category] || item.category));
     const tail = [item.source, item.published_at].filter(Boolean).join(" · ");
     if (tail) kicker.append(document.createTextNode(" · " + tail));
     body.append(kicker);
 
     if (safeHref) {
-      const link = el("a", "news-title-link", item.title);
+      const link = el("a", "news-title-link", itemTitle);
       link.href = safeHref;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
       body.append(link);
     } else {
-      body.append(el("strong", "news-title-link", item.title));
+      body.append(el("strong", "news-title-link", itemTitle));
     }
 
-    if (item.summary) {
-      body.append(el("p", "news-summary", item.summary));
+    if (itemSummary) {
+      body.append(el("p", "news-summary", itemSummary));
     }
 
     const actions = el("div", "news-actions");
-    actions.append(el("span", "news-media-label", item.media_type || "Editorial"));
+    const mediaLabel = state.lang === "en" ? (MEDIA_TYPE_EN[item.media_type] || item.media_type || "Editorial") : (item.media_type || "Editorial");
+    actions.append(el("span", "news-media-label", mediaLabel));
 
     if (item.action_model) {
       const am = item.action_model;
       const already = existing.has(`${am.provider}/${am.id}`);
-      const addBtn = el("button", already ? "ghost small" : "solid small", already ? "En catálogo" : "Añadir modelo");
+      const addBtn = el("button", already ? "ghost small" : "solid small", already ? t("En catálogo", "In catalog") : t("Añadir modelo", "Add model"));
       addBtn.type = "button";
       addBtn.disabled = already;
       addBtn.addEventListener("click", () => addDiscoveredModel(am, addBtn));
       actions.append(addBtn);
     } else if (safeHref) {
-      const readLink = el("a", "link-btn", item.media_type === "YouTube" ? "Ver video ↗" : "Abrir ↗");
+      const readLink = el("a", "link-btn", item.media_type === "YouTube" ? t("Ver video ↗", "Watch video ↗") : t("Abrir ↗", "Open ↗"));
       readLink.href = safeHref;
       readLink.target = "_blank";
       readLink.rel = "noopener noreferrer";

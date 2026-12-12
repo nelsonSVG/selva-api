@@ -12,6 +12,7 @@ import re
 import threading
 import time
 import xml.etree.ElementTree as ET
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 import detect
@@ -19,7 +20,9 @@ import logos
 
 USER_AGENT = "SelvaAPI/1.0"
 _CACHE_LOCK = threading.Lock()
+_TRANSLATE_LOCK = threading.Lock()
 _NEWS_CACHE = {"ts": 0.0, "data": None}
+_TRANSLATION_CACHE: dict[tuple[str, str], str] = {}
 NEWS_TTL_SECONDS = 15 * 60
 
 DISCOVERY_SOURCES = [
@@ -176,13 +179,13 @@ DISCOVERABLE_PROVIDERS = [
 ]
 
 NEWS_CATEGORIES = [
-    {"id": "all", "label": "Portada"},
-    {"id": "free_models", "label": "Modelos Gratis y Open Source"},
-    {"id": "coding_agents", "label": "Agentes y By Code"},
-    {"id": "vibecoding", "label": "Vibecoding y UI"},
-    {"id": "github_builds", "label": "GitHub y Productos IA"},
-    {"id": "genai_marketing", "label": "GenAI, Marketing e Ideas"},
-    {"id": "budgets", "label": "Cuotas y Proveedores"},
+    {"id": "all", "label": "Portada", "label_en": "Front Page"},
+    {"id": "free_models", "label": "Modelos Gratis y Open Source", "label_en": "Free & Open Source Models"},
+    {"id": "coding_agents", "label": "Agentes y By Code", "label_en": "Coding Agents & CLI"},
+    {"id": "vibecoding", "label": "Vibecoding y UI", "label_en": "Vibecoding & UI"},
+    {"id": "github_builds", "label": "GitHub y Productos IA", "label_en": "GitHub & AI Builds"},
+    {"id": "genai_marketing", "label": "GenAI, Marketing e Ideas", "label_en": "GenAI, Marketing & Ideas"},
+    {"id": "budgets", "label": "Cuotas y Proveedores", "label_en": "Quotas & Providers"},
 ]
 
 CATEGORY_COVERS = {
@@ -201,7 +204,9 @@ CURATED_BUDGET_ITEMS = [
         "source": "GitHub · Open Source Rust",
         "media_type": "GitHub",
         "title": "ArtCraft (PhotoCraft / VectorCraft): suite creativa open source en Rust alternativa a Adobe",
+        "title_en": "ArtCraft (PhotoCraft / VectorCraft): open-source Rust creative suite alternative to Adobe",
         "summary": "Reimplementación limpia en Rust puro de Photoshop (PhotoCraft), Illustrator (VectorCraft), Lightroom y Premiere sin suscripciones.",
+        "summary_en": "Clean pure-Rust reimplementation of Photoshop (PhotoCraft), Illustrator (VectorCraft), Lightroom, and Premiere with no subscriptions.",
         "url": "https://github.com/storytold/photocraft",
         "image": "https://opengraph.githubassets.com/1/storytold/photocraft",
         "fallback_image": "/covers/github_builds.jpg",
@@ -214,7 +219,9 @@ CURATED_BUDGET_ITEMS = [
         "source": "GitHub · Diseño Procedural",
         "media_type": "GitHub",
         "title": "Graphite Editor: motor vectorial y raster basado en nodos escrito en Rust",
+        "title_en": "Graphite Editor: node-based vector and raster graphics engine written in Rust",
         "summary": "Alternativa gratuita open source en navegador y escritorio para diseño gráfico, ilustración vectorial y flujos procedurales.",
+        "summary_en": "Free open-source browser and desktop alternative for graphic design, vector illustration, and procedural workflows.",
         "url": "https://github.com/GraphiteEditor/Graphite",
         "image": "https://opengraph.githubassets.com/1/GraphiteEditor/Graphite",
         "fallback_image": "/covers/github_builds.jpg",
@@ -227,7 +234,9 @@ CURATED_BUDGET_ITEMS = [
         "source": "GenAI & Marketing · Playbook SELVA",
         "media_type": "GenAI",
         "title": "Flujo GenAI de bajo costo para campañas, copys y producto con Gemini y OpenRouter",
+        "title_en": "Low-cost GenAI workflow for campaigns, copy, and product with Gemini and OpenRouter",
         "summary": "Combina Gemini 2.5 Flash (multimodal 1M tokens) y DeepSeek V4.1 Flash para guiones, briefs de Instagram/YouTube y páginas de producto a $0.",
+        "summary_en": "Combine Gemini 2.5 Flash (1M multimodal) and DeepSeek V4.1 Flash for scripts, Instagram/YouTube briefs, and product pages at $0.",
         "url": "https://aistudio.google.com",
         "image": "/covers/genai_marketing.jpg",
         "fallback_image": "/covers/genai_marketing.jpg",
@@ -240,7 +249,9 @@ CURATED_BUDGET_ITEMS = [
         "source": "Guía SELVA · Cuotas",
         "media_type": "Cuotas",
         "title": "OpenCode Zen mantiene rotación de modelos -free sin tarjeta",
+        "title_en": "OpenCode Zen keeps rotating -free models with no card required",
         "summary": "Usa el botón «Sincronizar» en OpenCode Zen o busca en Descubrir para incorporar modelos -free recién publicados sin tocar tu presupuesto.",
+        "summary_en": "Use the Sync button on OpenCode Zen or check Discover to pull newly published -free models without touching your budget.",
         "url": "https://opencode.ai/docs/zen/",
         "image": "/covers/open_models.jpg",
         "fallback_image": "/covers/open_models.jpg",
@@ -253,7 +264,9 @@ CURATED_BUDGET_ITEMS = [
         "source": "Guía SELVA · Cuotas",
         "media_type": "Cuotas",
         "title": "OpenRouter :free — 50 req/día sin saldo y 1000/día con $10",
+        "title_en": "OpenRouter :free — 50 req/day with $0 balance and 1000/day with $10",
         "summary": "Combina varias claves en el pool de Selva o usa OpenRouter junto a Groq, Gemini y Cerebras para repartir carga automáticamente.",
+        "summary_en": "Combine multiple keys in Selva's pool or pair OpenRouter with Groq, Gemini, and Cerebras to distribute load automatically.",
         "url": "https://openrouter.ai/models?max_price=0",
         "image": "/covers/open_models.jpg",
         "fallback_image": "/covers/open_models.jpg",
@@ -266,7 +279,9 @@ CURATED_BUDGET_ITEMS = [
         "source": "Guía SELVA · Cuotas",
         "media_type": "Cuotas",
         "title": "Cloudflare Workers AI ofrece 10.000 neurons diarios gratuitos",
+        "title_en": "Cloudflare Workers AI offers 10,000 free daily neurons",
         "summary": "Ideal como respaldo rápido con Llama 3.3 FP8 y Qwen 2.5 Coder 32B configurando tu Account ID en Proveedores.",
+        "summary_en": "Great as a fast fallback with Llama 3.3 FP8 and Qwen 2.5 Coder 32B by configuring your Account ID under Providers.",
         "url": "https://developers.cloudflare.com/workers-ai/models/",
         "image": "/covers/coding_agents.jpg",
         "fallback_image": "/covers/coding_agents.jpg",
@@ -785,6 +800,103 @@ def _fetch_github_ai_builds() -> list[dict]:
     return out
 
 
+def _looks_spanish(text: str) -> bool:
+    """Return True if text appears to already be written in Spanish."""
+    if not text:
+        return False
+    if re.search(r"[áéíóúñü¿¡]", text, re.IGNORECASE):
+        return True
+    lower = f" {text.lower()} "
+    hits = len(re.findall(r"\b(el|la|los|las|de|del|para|con|una|uno|como|que|por|en|gratuito|gratis|modelo|modelos|nuevo|nueva|sin|sobre|todo|lanzamiento)\b", lower))
+    return hits >= 2
+
+
+def _translate_text(text: str, target_lang: str = "es", source_lang: str = "auto") -> str:
+    """Translate short headline/summary text via public gtx endpoint with in-memory cache."""
+    clean = str(text or "").strip()
+    if len(clean) < 3:
+        return clean
+    cache_key = (clean, target_lang)
+    with _TRANSLATE_LOCK:
+        cached = _TRANSLATION_CACHE.get(cache_key)
+    if cached:
+        return cached
+    try:
+        url = (
+            "https://translate.googleapis.com/translate_a/single"
+            f"?client=gtx&sl={quote(source_lang)}&tl={quote(target_lang)}&dt=t&q={quote(clean)}"
+        )
+        raw = _fetch_bytes(url, timeout=3, limit=200_000, headers={"User-Agent": "Mozilla/5.0"})
+        data = json.loads(raw)
+        translated = "".join(part[0] for part in (data[0] or []) if isinstance(part, list) and part and part[0]).strip()
+        if translated:
+            with _TRANSLATE_LOCK:
+                if len(_TRANSLATION_CACHE) > 800:
+                    _TRANSLATION_CACHE.clear()
+                _TRANSLATION_CACHE[cache_key] = translated
+            return translated
+    except Exception:
+        pass
+    return clean
+
+
+def _localize_news_items(items: list[dict]) -> None:
+    """Ensure every news item has Spanish (`title`, `title_es`, `summary`, `summary_es`) and English (`title_en`, `summary_en`)."""
+    jobs: list[tuple[dict, str, str, str, str]] = []
+    for item in items:
+        source = str(item.get("source") or "")
+        is_es_source = source in ("YouTube · DotCSV", "YouTube · Midudev")
+        is_repo_slug = item.get("media_type") == "GitHub" and "/" in str(item.get("title") or "") and " " not in str(item.get("title") or "")
+
+        orig_title = str(item.get("title") or "")
+        orig_summary = str(item.get("summary") or "")
+
+        if is_repo_slug:
+            item.setdefault("title_es", orig_title)
+            item.setdefault("title_en", orig_title)
+        elif item.get("title_es") and item.get("title_en"):
+            pass
+        elif is_es_source or _looks_spanish(orig_title):
+            item["title_es"] = orig_title
+            if not item.get("title_en"):
+                jobs.append((item, "title_en", orig_title, "es", "en"))
+        else:
+            item["title_en"] = orig_title
+            if not item.get("title_es"):
+                jobs.append((item, "title_es", orig_title, "en", "es"))
+
+        if item.get("summary_es") and item.get("summary_en"):
+            pass
+        elif is_es_source or _looks_spanish(orig_summary):
+            item["summary_es"] = orig_summary
+            if not item.get("summary_en"):
+                jobs.append((item, "summary_en", orig_summary, "es", "en"))
+        else:
+            item["summary_en"] = orig_summary
+            if not item.get("summary_es"):
+                jobs.append((item, "summary_es", orig_summary, "en", "es"))
+
+    if jobs:
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            futures = [
+                (item, field, pool.submit(_translate_text, text, tgt, src))
+                for item, field, text, src, tgt in jobs
+            ]
+            for item, field, fut in futures:
+                try:
+                    item[field] = fut.result()
+                except Exception:
+                    pass
+
+    for item in items:
+        item["title_es"] = item.get("title_es") or item.get("title") or ""
+        item["title_en"] = item.get("title_en") or item.get("title") or ""
+        item["summary_es"] = item.get("summary_es") or item.get("summary") or ""
+        item["summary_en"] = item.get("summary_en") or item.get("summary") or ""
+        item["title"] = item["title_es"]
+        item["summary"] = item["summary_es"]
+
+
 def fetch_news(catalog: dict | None = None, force: bool = False) -> dict:
     """Return magazine-ready AI releases, YouTube videos, Reddit/Gizmodo news, and GitHub builds."""
     now = time.monotonic()
@@ -833,7 +945,11 @@ def fetch_news(catalog: dict | None = None, force: bool = False) -> dict:
             "source": "OpenCode Zen · Nuevo Free",
             "media_type": "Modelo Gratis",
             "title": f"{m['name']} disponible gratis en OpenCode Zen",
+            "title_es": f"{m['name']} disponible gratis en OpenCode Zen",
+            "title_en": f"{m['name']} available free on OpenCode Zen",
             "summary": f"Modelo gratuito ({m['id']}) listo para {wf_txt or 'coding'}. Añádelo directo a tus rutas selva/auto-*.",
+            "summary_es": f"Modelo gratuito ({m['id']}) listo para {wf_txt or 'coding'}. Añádelo directo a tus rutas selva/auto-*.",
+            "summary_en": f"Free model ({m['id']}) ready for {wf_txt or 'coding'}. Add it directly to your selva/auto-* routes.",
             "url": "https://opencode.ai/docs/zen/",
             "image": "/covers/open_models.jpg",
             "fallback_image": "/covers/open_models.jpg",
@@ -857,7 +973,11 @@ def fetch_news(catalog: dict | None = None, force: bool = False) -> dict:
             "source": "OpenRouter · Nuevo :free",
             "media_type": "Modelo Gratis",
             "title": f"{m['name']} publicado en el tier :free de OpenRouter",
+            "title_es": f"{m['name']} publicado en el tier :free de OpenRouter",
+            "title_en": f"{m['name']} published on OpenRouter :free tier",
             "summary": f"Endpoint gratuito ({m['id']})" + (f" con {m['context'] // 1000}K de contexto." if m.get("context") else ".") + (" Soporta tool calling." if m.get("supports_tools") else ""),
+            "summary_es": f"Endpoint gratuito ({m['id']})" + (f" con {m['context'] // 1000}K de contexto." if m.get("context") else ".") + (" Soporta tool calling." if m.get("supports_tools") else ""),
+            "summary_en": f"Free endpoint ({m['id']})" + (f" with {m['context'] // 1000}K context." if m.get("context") else ".") + (" Supports tool calling." if m.get("supports_tools") else ""),
             "url": "https://openrouter.ai/models?max_price=0",
             "image": "/covers/open_models.jpg",
             "fallback_image": "/covers/open_models.jpg",
@@ -914,10 +1034,13 @@ def fetch_news(catalog: dict | None = None, force: bool = False) -> dict:
         seen_urls.add(key)
         deduped.append(it)
 
+    top_items = [dict(it) for it in deduped[:28]]
+    _localize_news_items(top_items)
+
     feed_errors = [e for e in (or_err, oc_err) if e]
     payload = {
         "categories": NEWS_CATEGORIES,
-        "items": deduped[:28],
+        "items": top_items,
         "errors": feed_errors,
         "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "cached": False,
