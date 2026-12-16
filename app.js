@@ -2461,6 +2461,7 @@ const NEWS_CAT_LABELS_I18N = {
     genai_marketing: "GenAI, Marketing e Ideas",
     budgets: "Cuotas y Proveedores",
     local_models: "Modelos Locales (en tu máquina)",
+    homelab: "Homelab y Comunidad",
   },
   en: {
     free_models: "Free & Open Source Models",

@@ -218,6 +218,7 @@ CATEGORY_COVERS = {
     "genai_marketing": "/covers/genai_marketing.jpg",
     "budgets": "/covers/open_models.jpg",
     "local_models": "/covers/open_models.jpg",
+    "homelab": "/covers/github_builds.jpg",
 }
 
 CURATED_BUDGET_ITEMS = [
@@ -987,6 +988,14 @@ def fetch_news(catalog: dict | None = None, force: bool = False) -> dict:
         f_yt_wolfe = pool.submit(_fetch_xml_feed, "https://www.youtube.com/feeds/videos.xml?channel_id=UChpleBmo18P08aKCIgti38g", "YouTube · Matt Wolfe", "genai_marketing", 2, "YouTube")
         f_gh = pool.submit(_fetch_github_ai_builds)
         f_ol = pool.submit(_fetch_ollama_library)
+        f_selfhost = pool.submit(_fetch_xml_feed, "https://selfh.st/feed/",
+                                 "selfh.st · Homelab", "homelab", 3, "Blog")
+        f_reddit_sh = pool.submit(_fetch_xml_feed, "https://www.reddit.com/r/selfhosted/top/.rss?t=week",
+                                  "Reddit · r/selfhosted", "homelab", 3, "Foro")
+        f_latent = pool.submit(_fetch_xml_feed, "https://www.latent.space/feed",
+                               "Latent Space · Ingeniería IA", "homelab", 3, "Blog")
+        f_trend = pool.submit(_fetch_xml_feed, "https://mshibanami.github.io/GitHubTrendingRSS/daily/all.xml",
+                              "GitHub Trending", "homelab", 4, "GitHub")
 
         or_models, or_err = f_or.result()
         oc_models, oc_err = f_oc.result()
@@ -1001,6 +1010,8 @@ def fetch_news(catalog: dict | None = None, force: bool = False) -> dict:
         yt_posts = f_yt_dotcsv.result() + f_yt_midu.result() + f_yt_fire.result() + f_yt_wolfe.result()
         gh_builds = f_gh.result()
         ol_models, ol_err = f_ol.result()
+        sh_posts = (f_selfhost.result() + f_reddit_sh.result()
+                    + f_latent.result() + f_trend.result())
 
     items = []
     # 1. Actionable newly released free models from OpenCode Zen & OpenRouter
@@ -1110,6 +1121,7 @@ def fetch_news(catalog: dict | None = None, force: bool = False) -> dict:
     items.extend(agent_releases)
     items.extend(hf_posts)
     items.extend(simon_posts)
+    items.extend(sh_posts)
     items.extend(CURATED_BUDGET_ITEMS)
 
     # Mark existing models if catalog passed
