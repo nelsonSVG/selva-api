@@ -988,6 +988,7 @@ def fetch_news(catalog: dict | None = None, force: bool = False) -> dict:
         f_yt_wolfe = pool.submit(_fetch_xml_feed, "https://www.youtube.com/feeds/videos.xml?channel_id=UChpleBmo18P08aKCIgti38g", "YouTube · Matt Wolfe", "genai_marketing", 2, "YouTube")
         f_gh = pool.submit(_fetch_github_ai_builds)
         f_ol = pool.submit(_fetch_ollama_library)
+        f_selva_rel = pool.submit(_fetch_xml_feed, "https://github.com/nelsonSVG/selva-api/releases.atom", "Selva API · Releases", "coding_agents", 2, "GitHub")
         f_selfhost = pool.submit(_fetch_xml_feed, "https://selfh.st/feed/",
                                  "selfh.st · Homelab", "homelab", 3, "Blog")
         f_reddit_sh = pool.submit(_fetch_xml_feed, "https://www.reddit.com/r/selfhosted/top/.rss?t=week",
@@ -1000,7 +1001,7 @@ def fetch_news(catalog: dict | None = None, force: bool = False) -> dict:
         or_models, or_err = f_or.result()
         oc_models, oc_err = f_oc.result()
         hf_posts = f_hf.result()
-        agent_releases = f_opencode_rel.result() + f_claude_rel.result() + f_codex_rel.result()
+        agent_releases = f_opencode_rel.result() + f_claude_rel.result() + f_codex_rel.result() + f_selva_rel.result()
         simon_posts = [
             p for p in f_simon.result()
             if any(k in (p["title"] + " " + p["summary"]).lower() for k in ("llm", "ai", "model", "qwen", "claude", "gemini", "codex", "deepseek", "gemma", "agent", "code", "mcp", "vibe"))
