@@ -97,6 +97,7 @@ const WORKFLOW_LABELS_I18N = {
     fast: "Rápido",
     long_context: "Contexto largo",
     multimodal: "Multimodal",
+    visual: "Visual",
   },
   en: {
     agentic: "Agentic",
@@ -105,6 +106,7 @@ const WORKFLOW_LABELS_I18N = {
     fast: "Fast",
     long_context: "Long context",
     multimodal: "Multimodal",
+    visual: "Visual",
   },
 };
 let WORKFLOW_LABELS = WORKFLOW_LABELS_I18N.es;
@@ -113,17 +115,19 @@ const VIEW_CRUMBS_I18N = {
   es: {
     connection: "Inicio · Conexión y agentes",
     providers: "Proveedores · Claves y rotación",
-    workflows: "Rutas y Guía · Failover automático",
+    workflows: "Flujos de trabajo · Rutas y failover",
     models: "Modelos · Catálogo y salud",
-    discover: "Descubrir · Radar gratuito y Revista IA",
+    discover: "Descubrir · Proveedores y modelos",
+    news: "Novedades · Lanzamientos y comunidad",
     hardware: "Equipo Local · Hardware y modelos offline",
   },
   en: {
     connection: "Home · Connection & agents",
     providers: "Providers · Keys & rotation",
-    workflows: "Routes & Guide · Auto failover",
+    workflows: "Workflows · Routes & failover",
     models: "Models · Catalog & health",
-    discover: "Discover · Free Radar & AI Magazine",
+    discover: "Discover · Providers & models",
+    news: "News · Releases & community",
     hardware: "Local Machine · Hardware & offline models",
   },
 };
@@ -227,9 +231,10 @@ const STATIC_EN_TEXT = [
   [".mark-text em", "SELVA Team · Gateway"],
   ['.rail-link[data-view="connection"] .nav-label', "Home"],
   ['.rail-link[data-view="providers"] .nav-label', "Providers"],
-  ['.rail-link[data-view="workflows"] .nav-label', "Routes & Guide"],
+  ['.rail-link[data-view="workflows"] .nav-label', "Workflows"],
   ['.rail-link[data-view="models"] .nav-label', "Models"],
   ['.rail-link[data-view="discover"] .nav-label', "Discover"],
+  ['.rail-link[data-view="news"] .nav-label', "News"],
   ['.rail-link[data-view="hardware"] .nav-label', "Local Machine"],
   ["#view-connection .page-head h1", "A local gateway for\nthe entire SELVA team.", true],
   ["#view-connection .page-head .lede", "Connect OpenCode, Claude Code, Codex, KiloCode, ZCode, and Antigravity to a single local URL prioritizing free no-card quotas and automatic failover."],
@@ -256,7 +261,7 @@ const STATIC_EN_TEXT = [
   ['.prov-tier-btn[data-tier-filter="free"]', "Free ($0)"],
   ['.prov-tier-btn[data-tier-filter="paid_verify"]', "Paid / Verify"],
   ["#view-workflows .page-head h1", "Workflows & routes guide"],
-  ["#view-workflows .page-head .lede", "Choose what you are working on today. Selva prioritizes the healthiest free cloud APIs and automatically fails over across keys and providers."],
+  ["#view-workflows .page-head .lede", "Pick the task you are working on today. Selva ranks models per workflow (DeepSeek V4.1 Flash for agentic, Muse Ember for vibecoding, Nemotron for reasoning, Gemini Hydrogen for visual prototyping) and retries the same model on another provider before switching models."],
   ['#view-workflows .page-head button[data-jump="providers"]', "Manage keys"],
   [".policy-copy strong", "Strict free-quota priority ($0 first)"],
   ["#policy-status-text", "Routes selva/auto-* use only free or zero-cost quota models. Paid models remain direct-call only."],
@@ -274,6 +279,7 @@ const STATIC_EN_TEXT = [
   ['#model-workflow-filter option[value="fast"]', "Fast"],
   ['#model-workflow-filter option[value="long_context"]', "Long context"],
   ['#model-workflow-filter option[value="multimodal"]', "Multimodal"],
+  ['#model-workflow-filter option[value="visual"]', "Visual"],
   ['#model-pricing-filter option[value="all"]', "All pricing"],
   ['#model-pricing-filter option[value="free"]', "Free only ($0)"],
   ['#model-pricing-filter option[value="verify"]', "Verify balance"],
@@ -287,20 +293,25 @@ const STATIC_EN_TEXT = [
   ["#view-models thead th:nth-child(3)", "Context"],
   ["#view-models thead th:nth-child(4)", "Status"],
   ["#view-models thead th:nth-child(5)", "Actions"],
-  ["#view-discover .page-head h1", "Discovery Agent & AI Radar"],
-  ["#view-discover .page-head .lede", "Detect new free providers and models live, inspect what each provider offers on click, and follow open-source releases by category."],
+  ["#view-discover .page-head h1", "Provider & model discovery"],
+  ["#view-discover .page-head .lede", "Detect new free providers and models live and inspect what each provider offers before adding it to your pool."],
   ["#run-discover", "Refresh radar"],
+  ["#radar-title", "Provider radar"],
+  ["#radar-status", "Idle. Radar scans OpenRouter :free, OpenCode Zen, Hugging Face, and any saved provider keys."],
+  ["#radar-scanned", "Not scanned yet"],
   ["#discover-providers-title", "Discovered free providers"],
-  ["#view-discover .block:nth-of-type(1) .block-sub", "Click any provider or 'View models' to inspect its free catalog and ideal use cases before adding it to your pool."],
+  ["#discover-providers-sub", "Click any provider or 'View models' to inspect its free catalog and ideal use cases before adding it to your pool."],
   ["#discover-models-title", "Live free & Open Source models"],
   ['.disc-filter-btn[data-disc-filter="all"]', "All"],
   ['.disc-filter-btn[data-disc-filter="new"]', "Recent"],
   ['.disc-filter-btn[data-disc-filter="agentic"]', "Agentic"],
   ['.disc-filter-btn[data-disc-filter="vibecoding"]', "Vibecoding"],
   ['.disc-filter-btn[data-disc-filter="reasoning"]', "Reasoning"],
+  ["#view-news .page-head h1", "News & open source releases"],
+  ["#view-news .page-head .lede", "Model launches, CLI agents, actionable free drops, and quota changes that matter for SELVA's daily work."],
   ["#news-title", "AI News & Open Source Releases"],
   ["#refresh-news", "Refresh news"],
-  ["#view-discover .block:nth-of-type(4) h2", "Monitored sources, forums & communities"],
+  ["#view-news .block:nth-of-type(3) h2", "Monitored sources, forums & communities"],
   ["#view-hardware .page-head h1", "Local Machine & Open Source Models"],
   ["#view-hardware .page-head .lede", "Analyze your laptop's memory and GPU (e.g. 8 GB MacBook Air or 16 GB MacBook) to see which open-source models run offline with Ollama while still prioritizing free cloud APIs."],
   ["#hw-add-ollama", "Add local Ollama"],
@@ -631,6 +642,8 @@ function switchView(viewId) {
     if (!state.discoverLoaded && !state.discoverLoading) {
       runDiscover(false);
     }
+  }
+  if (viewId === "news") {
     if (!state.newsLoaded && !state.newsLoading) {
       loadNews(false);
     }
@@ -719,13 +732,14 @@ function renderFlowSummary() {
   const totalAgents = state.agents.length || 7;
 
   $("#flow-providers-summary").textContent = t(`${keyedProviders} de ${totalProviders} con clave`, `${keyedProviders} of ${totalProviders} with key`);
+  const routeCount = state.virtualRoutes.length || 7;
   $("#flow-models-summary").textContent = checkedOk > 0
     ? t(`${totalModels} modelos · ${checkedOk} operativos`, `${totalModels} models · ${checkedOk} healthy`)
-    : t(`${totalModels} modelos · 6 rutas auto`, `${totalModels} models · 6 auto routes`);
+    : t(`${totalModels} modelos · ${routeCount} rutas auto`, `${totalModels} models · ${routeCount} auto routes`);
   $("#flow-agents-summary").textContent = t(`${connectedAgents} de ${totalAgents} conectados`, `${connectedAgents} of ${totalAgents} connected`);
 
   $("#nav-count-agents").textContent = `${connectedAgents}/${totalAgents}`;
-  $("#nav-count-routes").textContent = String(state.virtualRoutes.length || 6);
+  $("#nav-count-routes").textContent = String(routeCount);
   $("#nav-count-providers").textContent = String(totalProviders);
   $("#nav-count-models").textContent = String(totalModels);
 }
@@ -880,19 +894,21 @@ function renderWorkflows() {
     m2.append(el("span", "", "Agentes ideales"), el("strong", "", active.agents));
     const m3 = el("div", "wf-meta-item");
     m3.append(el("span", "", "Destino activo"),
-      el("strong", "", route?.primary_target ? `${route.primary_target} (${route.ready_count} en cola)` : "Falta configurar al menos una clave"));
+      el("strong", "", route?.primary_target
+        ? `${route.primary_target}${route.model_count ? ` · ${route.model_count} modelos con respaldo` : ""}`
+        : "Falta configurar al menos una clave"));
     metaGrid.append(m1, m2, m3);
 
     const tipEl = el("p", "provider-note", "Consejo SELVA: " + active.tip);
 
     const candBox = el("div", "wf-candidates");
-    candBox.append(el("span", "wf-candidates-title", "Orden automático de failover (APIs gratuitas primero):"));
+    candBox.append(el("span", "wf-candidates-title", "Orden automático de failover (modelo primero, APIs gratuitas primero):"));
     const candidates = route?.candidates || [];
     if (!candidates.length) {
       const empty = el("div", "empty-box");
       empty.append(
         el("strong", "", "Aún no hay modelos listos para este flujo"),
-        el("p", "", "Guarda la API key de OpenCode Zen, OpenRouter, Groq o Gemini en la sección Proveedores para activar el failover."),
+        el("p", "", "Guarda la API key de CheaperInference, RunComputer, Fortytwo, Groq o Gemini en la sección Proveedores para activar el failover."),
       );
       candBox.append(empty);
     } else {
@@ -909,9 +925,14 @@ function renderWorkflows() {
           size: "sm",
         });
         const info = el("div");
+        const sameModel = candidates.filter((other) => other.canonical && other.canonical === c.canonical);
+        const backups = sameModel.length > 1
+          ? t(` · ${sameModel.length} proveedores`, ` · ${sameModel.length} providers`)
+          : "";
         info.append(
           el("span", "wf-cand-title", `${cleanModelName(c.name)} · ${c.provider_name}`),
-          el("span", "wf-cand-sub", `${c.alias} · ${contextLabel(c.context)} · ${tierLabel(c.pricing || "free")}`),
+          el("span", "wf-cand-sub",
+            `${c.alias} · ${contextLabel(c.context)} · ${tierLabel(c.pricing || "free")} · ${t("afinidad", "fit")} ${c.workflow_quality ?? "—"}${backups}`),
         );
         left.append(logo, info);
 
@@ -947,7 +968,7 @@ function renderWorkflows() {
     head.append(copyBtn);
 
     const targetText = route.primary_target
-      ? `Activo: ${route.primary_target} · ${route.ready_count} respaldos`
+      ? `Activo: ${route.primary_target} · ${route.model_count || 0} modelos · ${route.ready_count} respaldos`
       : "Sin claves configuradas todavía";
     const target = el("div", "route-target" + (route.primary_target ? "" : " warn"), targetText);
     const recent = state.recentRoutes?.[route.alias];
@@ -1020,6 +1041,9 @@ function renderProviders() {
     const meta = el("span", "provider-meta" + (provider.has_key ? " has-key" : ""));
     const tSpan = el("span", tierClass(provider.tier), provider.is_local ? "Local $0" : tierLabel(provider.tier));
     meta.append(tSpan, document.createTextNode(` · ${keySummary} · ${provider.models.length} modelos`));
+    if (provider.enabled === false) {
+      meta.append(el("span", "verify-mark", " · Apagado"));
+    }
     info.append(meta);
     idWrap.append(logo, info);
     head.append(idWrap);
@@ -1175,9 +1199,7 @@ function renderProviders() {
       const res = await postResult("/api/providers/sync", { provider: provider.id });
       state.syncingProviders.delete(provider.id);
       if (res.ok) {
-        toast(res.data.added > 0
-          ? `${provider.name}: +${res.data.added} modelos añadidos`
-          : `${provider.name}: catálogo al día (${res.data.available_free} revisados)`);
+        toast(`${provider.name}: ${res.data.added} modelos añadidos, ${res.data.updated || 0} capacidades actualizadas`);
         await load();
       } else {
         toast(res.error || "No se pudo sincronizar /models");
@@ -1185,6 +1207,23 @@ function renderProviders() {
       }
     });
     actions.append(syncBtn);
+
+    const provToggle = el("button", "ghost small", provider.enabled === false ? "Encender proveedor" : "Apagar proveedor");
+    provToggle.type = "button";
+    provToggle.title = provider.enabled === false
+      ? "Encender: el proveedor vuelve a rutas y agentes"
+      : "Apagar: ningún modelo de este proveedor se enruta (sin borrar nada)";
+    provToggle.addEventListener("click", async () => {
+      const next = provider.enabled === false;
+      const res = await postResult("/api/providers/toggle", { provider: provider.id, enabled: next });
+      if (res.ok) {
+        toast(next ? `${provider.name} encendido` : `${provider.name} apagado`);
+        await load();
+      } else {
+        toast(res.error || "No se pudo cambiar el proveedor");
+      }
+    });
+    actions.append(provToggle);
 
     const detectBtn = el("button", "ghost small", "Modelos");
     detectBtn.type = "button";
@@ -1353,7 +1392,31 @@ function renderModels() {
     if (wfNames.length) {
       wfMeta.append(document.createTextNode(" · " + wfNames.join(" · ")));
     }
+    if (model.reasoning?.supported) {
+      const levels = Object.keys(model.reasoning.efforts || {});
+      wfMeta.append(document.createTextNode(" · " + (levels.length ? `Razonamiento: ${levels.join(", ")}` : "Razonamiento: niveles no informados")));
+    }
+    if (model.capabilities?.tools) {
+      wfMeta.append(document.createTextNode(" · Herramientas"));
+    }
+    if (model.enabled === false) {
+      wfMeta.append(el("span", "verify-mark", "Apagado"));
+    }
     subLine.append(wfMeta);
+
+    const profile = model.profile || {};
+    if (profile.para_que) {
+      const capLine = el("div", "model-cap-line");
+      capLine.textContent = [profile.para_que, profile.fortalezas, profile.limites]
+        .filter(Boolean).join(" ");
+      capLine.title = [profile.para_que, profile.fortalezas, profile.limites, profile.recomendado ? `Recomendado: ${profile.recomendado}` : ""]
+        .filter(Boolean).join("\n\n");
+      textWrap.append(capLine);
+      if (profile.recomendado) {
+        const rec = el("span", "model-rec", `Recomendado: ${profile.recomendado}`);
+        subLine.append(rec);
+      }
+    }
 
     textWrap.append(subLine);
     wrap.append(modelLogo, textWrap);
@@ -1421,7 +1484,27 @@ function renderModels() {
       }
     });
 
-    actWrap.append(checkBtn, delBtn);
+    const toggleBtn = el("button", "ghost small", model.enabled === false ? "Encender" : "Apagar");
+    toggleBtn.type = "button";
+    toggleBtn.title = model.enabled === false
+      ? "Encender: vuelve a estar en rutas y en tus agentes"
+      : "Apagar: sale de rutas y de tus agentes sin borrarse del catálogo";
+    toggleBtn.addEventListener("click", async () => {
+      const next = model.enabled === false;
+      const res = await postResult("/api/models/toggle", {
+        provider: provider.id,
+        id: model.modelId,
+        enabled: next,
+      });
+      if (res.ok) {
+        toast(next ? `${cleanModelName(model.name)} encendido` : `${cleanModelName(model.name)} apagado`);
+        await load();
+      } else {
+        toast(res.error || "No se pudo cambiar el estado");
+      }
+    });
+
+    actWrap.append(toggleBtn, checkBtn, delBtn);
     actTd.append(actWrap);
 
     tr.append(nameTd, provTd, ctxTd, stateTd, actTd);
@@ -1438,6 +1521,9 @@ async function load() {
     state.agents = data.agents || [];
     state.virtualRoutes = data.virtual_routes || [];
     state.workflowGuide = data.workflow_guide || [];
+    state.recommendations = data.recommendations || [];
+    state.retiredModels = data.retired_models || [];
+    renderAssistantBoxes();
     state.recentRoutes = data.recent_routes || {};
     state.settings = data.settings || { allow_paid_fallback: false };
     state.newsCategories = data.news_categories || state.newsCategories;
@@ -1604,6 +1690,74 @@ for (const btn of document.querySelectorAll(".health-filter-btn")) {
     renderModels();
   });
 }
+
+function renderAssistantBoxes() {
+  const recBox = $("#recommendations-box");
+  if (recBox) {
+    recBox.replaceChildren();
+    const head = el("h3", "", "Qué dejar encendido (estudio vivo de proveedores)");
+    recBox.append(head);
+    for (const rec of state.recommendations || []) {
+      const item = el("div", "model-cap-line");
+      item.textContent = `${rec.titulo}: ${(rec.modelos || []).join(" · ")} — ${rec.nota || ""}`;
+      recBox.append(item);
+    }
+  }
+  const retiredBox = $("#retired-box");
+  if (retiredBox) {
+    retiredBox.replaceChildren();
+    const retired = state.retiredModels || [];
+    if (retired.length) {
+      retiredBox.append(el("h3", "", "Retirados automáticamente (gratis → pago)"));
+      for (const m of retired) {
+        const item = el("div", "model-cap-line");
+        item.textContent = `${m.alias} — ${m.reason}${m.retired_at ? ` (${m.retired_at})` : ""}`;
+        retiredBox.append(item);
+      }
+    }
+  }
+}
+
+$("#catalog-sync")?.addEventListener("click", async () => {
+  const btn = $("#catalog-sync");
+  btn.disabled = true;
+  btn.textContent = "Sincronizando…";
+  const res = await postResult("/api/catalog/sync", {});
+  btn.disabled = false;
+  btn.textContent = "Sincronizar catálogo";
+  if (res.ok) {
+    toast("Catálogo sincronizado con precios en vivo");
+    await load();
+  } else {
+    toast(res.error || "No se pudo sincronizar");
+  }
+});
+
+$("#assistant-insights")?.addEventListener("click", async () => {
+  const out = $("#assistant-answer");
+  out.textContent = "Analizando cambios con Nemotron Ultra…";
+  const res = await postResult("/api/assistant/insights", {});
+  if (res.ok) {
+    const notes = res.data.ai_notes || [];
+    out.textContent = notes.length ? notes.join("\n\n") : "Sin cambios nuevos: ningún modelo cambió de gratis a pago ni aparecieron gratis nuevos en este ciclo.";
+    await load();
+  } else {
+    out.textContent = res.error || "El asistente no está disponible (configura tu clave gratuita de NVIDIA).";
+  }
+});
+
+$("#assistant-ask")?.addEventListener("click", async () => {
+  const q = $("#assistant-question")?.value?.trim() || "";
+  const out = $("#assistant-answer");
+  if (!q) { out.textContent = "Escribe una pregunta primero."; return; }
+  out.textContent = "Preguntando a Nemotron Ultra…";
+  const res = await postResult("/api/assistant/ask", { question: q });
+  out.textContent = res.ok ? (res.data.answer || "") : (res.error || "Sin respuesta del asistente.");
+});
+
+$("#assistant-question")?.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") $("#assistant-ask")?.click();
+});
 
 $("#check-all-models").addEventListener("click", async () => {
   const btn = $("#check-all-models");
@@ -2071,12 +2225,15 @@ function renderDiscoverProviders() {
   const existing = existingProviderSet();
   const pendingFree = list.filter((p) => !existing.has(p.id) && p.tier === "free").length;
   countEl.textContent = pendingFree > 0
-    ? `${pendingFree} gratuitos por añadir`
-    : `${list.length} proveedores monitoreados`;
+    ? t(`${pendingFree} gratuitos por añadir`, `${pendingFree} free to add`)
+    : t(`${list.length} proveedores monitoreados`, `${list.length} monitored providers`);
 
   if (!list.length) {
     const empty = el("div", "empty-box");
-    empty.append(el("strong", "", "Radar de proveedores"), el("p", "", "Pulsa «Actualizar radar» para buscar nuevos proveedores gratuitos."));
+    empty.append(
+      el("strong", "", t("Radar de proveedores", "Provider radar")),
+      el("p", "", t("Pulsa «Actualizar radar» para buscar nuevos proveedores gratuitos.", "Press \"Refresh radar\" to look for new free providers.")),
+    );
     wrap.append(empty);
     return;
   }
@@ -2096,7 +2253,8 @@ function renderDiscoverProviders() {
     });
     const text = el("div");
     text.append(el("strong", "", prov.name));
-    const kicker = el("span", `disc-prov-kicker ${prov.tier === "verify" ? "verify" : "free"}`, prov.quota_summary || tierLabel(prov.tier));
+    const quotaText = state.lang === "en" ? (prov.quota_summary_en || prov.quota_summary) : prov.quota_summary;
+    const kicker = el("span", `disc-prov-kicker ${prov.tier === "verify" ? "verify" : "free"}`, quotaText || tierLabel(prov.tier));
     text.append(kicker);
     left.append(logo, text);
     head.append(left);
@@ -2110,23 +2268,24 @@ function renderDiscoverProviders() {
     }
 
     card.append(head);
-    card.append(el("p", "disc-prov-note", prov.free_note || ""));
+    const noteText = state.lang === "en" ? (prov.free_note_en || prov.free_note) : prov.free_note;
+    card.append(el("p", "disc-prov-note", noteText || ""));
 
     if (offered.length) {
       const preview = el("div", "disc-prov-models-preview");
-      preview.append(el("strong", "", `Modelos ofrecidos (${offered.length})`));
+      preview.append(el("strong", "", t(`Modelos ofrecidos (${offered.length})`, `Offered models (${offered.length})`)));
       const names = offered.slice(0, 3).map((m) => cleanModelName(m.name)).join(" · ");
-      const more = offered.length > 3 ? ` +${offered.length - 3} más` : "";
+      const more = offered.length > 3 ? t(` +${offered.length - 3} más`, ` +${offered.length - 3} more`) : "";
       preview.append(el("span", "disc-prov-models-list", names + more));
       card.append(preview);
     }
 
     const foot = el("div", "disc-prov-foot");
-    const inspectBtn = el("button", "ghost small", `Ver modelos (${offered.length})`);
+    const inspectBtn = el("button", "ghost small", t(`Ver modelos (${offered.length})`, `View models (${offered.length})`));
     inspectBtn.type = "button";
     inspectBtn.addEventListener("click", () => openProviderDetail(prov));
 
-    const btn = el("button", already ? "ghost small" : "solid small", already ? "En catálogo" : "Añadir");
+    const btn = el("button", already ? "ghost small" : "solid small", already ? t("En catálogo", "In catalog") : t("Añadir", "Add"));
     btn.type = "button";
     btn.disabled = already;
     btn.addEventListener("click", async () => {
@@ -2139,11 +2298,11 @@ function renderDiscoverProviders() {
         models: prov.models || offered,
       });
       if (res.ok) {
-        toast(`${prov.name} añadido. Configura tu API key en Proveedores.`);
+        toast(t(`${prov.name} añadido. Configura tu API key en Proveedores.`, `${prov.name} added. Set your API key under Providers.`));
         await load();
       } else {
         btn.disabled = false;
-        toast(res.error || "No se pudo añadir el proveedor");
+        toast(res.error || t("No se pudo añadir el proveedor", "The provider could not be added"));
       }
     });
 
@@ -2163,8 +2322,8 @@ function renderDiscoverModels() {
   if (!data) {
     const empty = el("div", "empty-box");
     empty.append(
-      el("strong", "", "Escaneando modelos gratuitos…"),
-      el("p", "", "Consultando OpenCode Zen, OpenRouter :free y Hugging Face Open Source."),
+      el("strong", "", t("Escaneando modelos gratuitos…", "Scanning free models…")),
+      el("p", "", t("Consultando OpenCode Zen, OpenRouter :free y Hugging Face Open Source.", "Querying OpenCode Zen, OpenRouter :free, and Hugging Face Open Source.")),
     );
     box.append(empty);
     return;
@@ -2178,13 +2337,16 @@ function renderDiscoverModels() {
     return (c.workflows || []).includes(state.discoverFilter);
   });
 
-  $("#discover-count").textContent = `${filtered.length} modelos gratuitos listados (${all.filter((c) => c.is_new).length} recientes)`;
+  $("#discover-count").textContent = t(
+    `${filtered.length} modelos gratuitos listados (${all.filter((c) => c.is_new).length} recientes)`,
+    `${filtered.length} free models listed (${all.filter((c) => c.is_new).length} recent)`,
+  );
 
   if (!filtered.length) {
     const empty = el("div", "empty-box");
     empty.append(
-      el("strong", "", "Sin modelos para este filtro"),
-      el("p", "", (data.errors || []).join(" · ") || "Prueba otro filtro o pulsa «Actualizar radar»."),
+      el("strong", "", t("Sin modelos para este filtro", "No models match this filter")),
+      el("p", "", (data.errors || []).join(" · ") || t("Prueba otro filtro o pulsa «Actualizar radar».", "Try another filter or press \"Refresh radar\".")),
     );
     box.append(empty);
     return;
@@ -2228,24 +2390,35 @@ function renderDiscoverModels() {
 
 async function runDiscover(forceNotify = true) {
   const btn = $("#run-discover");
+  const statusEl = $("#radar-status");
+  const scannedEl = $("#radar-scanned");
   state.discoverLoading = true;
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "Consultando…";
+    btn.textContent = t("Consultando…", "Scanning…");
+  }
+  if (statusEl) {
+    statusEl.textContent = t(
+      "Escaneando fuentes en paralelo. Puedes seguir usando el panel; el resultado aparece al terminar.",
+      "Scanning sources in parallel. Keep using the panel; results appear when the scan finishes.",
+    );
   }
   if (!state.discoverData) renderDiscoverModels();
 
-  const res = await postResult("/api/discover", {});
+  // Read quietly from cache on first visit; force a fresh scan only on click.
+  const path = forceNotify ? "/api/discover?refresh=1" : "/api/discover";
+  const res = await postResult(path, { refresh: Boolean(forceNotify) });
   state.discoverLoading = false;
   state.discoverLoaded = true;
   if (btn) {
     btn.disabled = false;
-    btn.textContent = "Actualizar radar";
+    btn.textContent = t("Actualizar radar", "Refresh radar");
   }
 
   if (!res.ok) {
-    $("#discover-count").textContent = "No se pudo completar el escaneo";
-    if (forceNotify) toast(res.error || "Error consultando catálogos");
+    if (statusEl) statusEl.textContent = t("No se pudo completar el escaneo.", "The scan could not be completed.");
+    $("#discover-count").textContent = t("No se pudo completar el escaneo", "The scan could not be completed");
+    if (forceNotify) toast(res.error || t("Error consultando catálogos", "Error while querying catalogs"));
     return;
   }
 
@@ -2253,8 +2426,29 @@ async function runDiscover(forceNotify = true) {
   renderDiscoverProviders();
   renderDiscoverModels();
   renderSources(res.data.sources || []);
+  const total = (res.data.candidates || []).length;
+  if (statusEl) {
+    const failed = (res.data.source_status || []).filter((s) => !s.ok);
+    const detail = failed.length
+      ? t(` Fuentes con error: ${failed.map((s) => s.name).join(", ")}.`, ` Sources with errors: ${failed.map((s) => s.name).join(", ")}.`)
+      : "";
+    statusEl.textContent = t(
+      `Radar actualizado: ${total} modelos gratuitos detectados.${detail}`,
+      `Radar updated: ${total} free models detected.${detail}`,
+    );
+  }
+  if (scannedEl) {
+    const stamp = res.data.scanned_at ? new Date(res.data.scanned_at) : new Date();
+    const time = stamp.toLocaleTimeString(state.lang === "en" ? "en-US" : "es-MX", { hour: "2-digit", minute: "2-digit" });
+    scannedEl.textContent = t(`Última lectura ${time}`, `Last scan ${time}`);
+  }
   if (forceNotify) {
-    toast(`Radar actualizado: ${(res.data.candidates || []).length} modelos gratuitos`);
+    toast(
+      t(
+        `Radar actualizado: ${total} modelos gratuitos`,
+        `Radar updated: ${total} free models`,
+      ),
+    );
   }
 }
 
@@ -2266,6 +2460,7 @@ const NEWS_CAT_LABELS_I18N = {
     github_builds: "GitHub y Productos IA",
     genai_marketing: "GenAI, Marketing e Ideas",
     budgets: "Cuotas y Proveedores",
+    local_models: "Modelos Locales (en tu máquina)",
   },
   en: {
     free_models: "Free & Open Source Models",

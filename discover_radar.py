@@ -16,14 +16,18 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 import detect
+import hardware
 import logos
 
 USER_AGENT = "SelvaAPI/1.0"
 _CACHE_LOCK = threading.Lock()
 _TRANSLATE_LOCK = threading.Lock()
 _NEWS_CACHE = {"ts": 0.0, "data": None}
+_RADAR_CACHE = {"ts": 0.0, "data": None}
+_RADAR_LOCK = threading.Lock()
 _TRANSLATION_CACHE: dict[tuple[str, str], str] = {}
 NEWS_TTL_SECONDS = 15 * 60
+RADAR_TTL_SECONDS = 5 * 60
 
 DISCOVERY_SOURCES = [
     {"name": "OpenCode Zen · Modelos Free", "url": "https://opencode.ai/docs/zen/", "kind": "catalog", "group": "Catálogos Gratis"},
@@ -60,7 +64,9 @@ DISCOVERABLE_PROVIDERS = [
         "signup": "https://cloud.cerebras.ai",
         "tier": "free",
         "quota_summary": "1M tokens/día gratis sin tarjeta",
+        "quota_summary_en": "1M tokens/day free, no card",
         "free_note": "Inferencia ultrarrápida (>1500 tok/s) ideal para vibecoding y autocompletado.",
+        "free_note_en": "Ultra-fast inference (over 1500 tok/s), ideal for vibecoding and autocomplete.",
         "models": [
             {"id": "qwen-3-32b", "name": "Qwen 3 32B", "context": 131072, "pricing": "free", "workflows": ["fast", "reasoning", "agentic"], "use_case": "Tool calling veloz y razonamiento técnico en <1s."},
             {"id": "llama-3.3-70b", "name": "Llama 3.3 70B", "context": 131072, "pricing": "free", "workflows": ["fast", "vibecoding"], "use_case": "Edición UI e iteración fluida con latencia mínima."},
@@ -74,7 +80,9 @@ DISCOVERABLE_PROVIDERS = [
         "signup": "https://cloud.sambanova.ai",
         "tier": "free",
         "quota_summary": "Tier gratuito sin tarjeta",
+        "quota_summary_en": "Free tier, no card",
         "free_note": "Acceso gratuito de alta velocidad a DeepSeek R1, Qwen3 y Llama 3.3.",
+        "free_note_en": "Fast free access to DeepSeek R1, Qwen3, and Llama 3.3.",
         "models": [
             {"id": "DeepSeek-R1-Distill-Llama-70B", "name": "DeepSeek R1 Distill 70B", "context": 131072, "pricing": "free", "workflows": ["reasoning", "fast"], "use_case": "Planificación y debugging complejo sin esperar minutos."},
             {"id": "Meta-Llama-3.3-70B-Instruct", "name": "Llama 3.3 70B Instruct", "context": 131072, "pricing": "free", "workflows": ["vibecoding", "fast"], "use_case": "Asistente general rápido para código y explicaciones."},
@@ -88,7 +96,9 @@ DISCOVERABLE_PROVIDERS = [
         "signup": "https://github.com/settings/tokens",
         "tier": "free",
         "quota_summary": "Cuota diaria gratis con cuenta GitHub",
+        "quota_summary_en": "Free daily quota with a GitHub account",
         "free_note": "Usa tu token personal de GitHub para probar GPT-4o, DeepSeek R1 y Llama sin costo.",
+        "free_note_en": "Use your GitHub personal token to try GPT-4o, DeepSeek R1, and Llama at no cost.",
         "models": [
             {"id": "DeepSeek-R1", "name": "DeepSeek R1 (GitHub)", "context": 128000, "pricing": "free", "workflows": ["reasoning"], "use_case": "Razonamiento paso a paso con cuota diaria de GitHub."},
             {"id": "gpt-4o", "name": "GPT-4o (GitHub Free)", "context": 128000, "pricing": "free", "workflows": ["agentic", "vibecoding", "multimodal"], "use_case": "Tool calling preciso y lectura multimodal sin saldo."},
@@ -102,7 +112,9 @@ DISCOVERABLE_PROVIDERS = [
         "signup": "https://dashboard.cohere.com/api-keys",
         "tier": "free",
         "quota_summary": "Trial key gratuita sin tarjeta",
+        "quota_summary_en": "Free trial key, no card",
         "free_note": "Clave trial gratuita (límite mensual/minuto) para Command A con tool calling.",
+        "free_note_en": "Free trial key (monthly/per-minute limits) for Command A with tool calling.",
         "models": [
             {"id": "command-a-03-2025", "name": "Command A", "context": 256000, "pricing": "free", "workflows": ["agentic", "long_context"], "use_case": "256K de contexto y tool calling estructurado para agentes."},
             {"id": "command-r-plus-08-2024", "name": "Command R+", "context": 128000, "pricing": "free", "workflows": ["agentic", "vibecoding"], "use_case": "Respaldo empresarial gratuito con citas y herramientas."},
@@ -115,7 +127,9 @@ DISCOVERABLE_PROVIDERS = [
         "signup": "https://opencode.ai/auth",
         "tier": "free",
         "quota_summary": "Modelos -free sin saldo inicial",
+        "quota_summary_en": "-free models with no starting balance",
         "free_note": "Catálogo Zen con modelos gratuitos curados para OpenCode y agentes compatibles.",
+        "free_note_en": "Zen catalog with curated free models for OpenCode and compatible agents.",
         "models": [
             {"id": "deepseek-v4.1-flash-free", "name": "DeepSeek V4.1 Flash Free", "context": 163840, "pricing": "free", "workflows": ["agentic", "vibecoding", "fast"], "use_case": "Modelo estrella -free para edición multiarchivo en OpenCode."},
             {"id": "mimo-v2.6-flash-free", "name": "MiMo V2.6 Flash Free", "context": 262144, "pricing": "free", "workflows": ["vibecoding", "fast", "long_context"], "use_case": "262K de contexto y respuesta veloz para vibecoding UI."},
@@ -129,7 +143,9 @@ DISCOVERABLE_PROVIDERS = [
         "signup": "https://openrouter.ai/settings/keys",
         "tier": "free",
         "quota_summary": "50 req/día gratis sin saldo",
+        "quota_summary_en": "50 req/day free with no balance",
         "free_note": "Agregador con colección :free (1000 req/día si recargas $10 una vez).",
+        "free_note_en": "Aggregator with a :free collection (1000 req/day if you top up $10 once).",
         "models": [
             {"id": "nvidia/nemotron-3-ultra-550b-a55b:free", "name": "Nemotron 3 Ultra 550B", "context": 262144, "pricing": "free", "workflows": ["agentic", "reasoning", "long_context"], "use_case": "Modelo de 550B parámetros gratis para planificación pesada."},
             {"id": "meta/muse-ember-1.1:free", "name": "Muse Ember 1.1 Free", "context": 1048576, "pricing": "free", "workflows": ["agentic", "vibecoding"], "use_case": "1M contexto con excelente flujo en OpenCode y KiloCode."},
@@ -143,7 +159,9 @@ DISCOVERABLE_PROVIDERS = [
         "signup": "https://console.groq.com/keys",
         "tier": "free",
         "quota_summary": "Plan gratuito sin tarjeta",
+        "quota_summary_en": "Free plan, no card",
         "free_note": "LPU ultrarrápido con límites gratuitos diarios para Qwen3, Llama 3.3 y Kimi K2.",
+        "free_note_en": "Ultra-fast LPU with free daily limits for Qwen3, Llama 3.3, and Kimi K2.",
         "models": [
             {"id": "qwen/qwen3-32b", "name": "Qwen3 32B", "context": 131072, "pricing": "free", "workflows": ["agentic", "reasoning", "fast"], "use_case": "Respuestas en milisegundos para edición y tool-calling."},
             {"id": "moonshotai/kimi-k2-instruct", "name": "Kimi K2 Instruct", "context": 131072, "pricing": "free", "workflows": ["agentic", "vibecoding"], "use_case": "Muy fuerte en generación de componentes y scripts."},
@@ -157,7 +175,9 @@ DISCOVERABLE_PROVIDERS = [
         "signup": "https://aistudio.google.com/apikey",
         "tier": "free",
         "quota_summary": "Nivel gratuito 1M contexto",
+        "quota_summary_en": "Free tier with 1M context",
         "free_note": "Gemini 2.5 Flash y Pro gratuitos por API key; admite rotación multi-clave.",
+        "free_note_en": "Gemini 2.5 Flash and Pro free by API key; supports multi-key rotation.",
         "models": [
             {"id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash", "context": 1048576, "pricing": "free", "workflows": ["vibecoding", "long_context", "multimodal", "fast"], "use_case": "1M contexto multimodal rápido para vibecoding y capturas."},
             {"id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro", "context": 1048576, "pricing": "free", "workflows": ["agentic", "reasoning", "long_context"], "use_case": "Razonamiento y arquitectura sobre repositorios completos."},
@@ -170,7 +190,9 @@ DISCOVERABLE_PROVIDERS = [
         "signup": "https://console.mistral.ai/api-keys",
         "tier": "verify",
         "quota_summary": "Verificar si exige saldo/tarjeta",
+        "quota_summary_en": "Check whether balance/card is required",
         "free_note": "No se incluye por defecto: revisa en La Plateforme si tu cuenta exige crédito previo.",
+        "free_note_en": "Not included by default: check on La Plateforme whether your account requires prepaid credit.",
         "models": [
             {"id": "codestral-latest", "name": "Codestral Latest", "context": 262144, "pricing": "verify", "workflows": ["agentic", "vibecoding", "fast", "long_context"], "use_case": "Especialista en código y autocompletado FIM/chat."},
             {"id": "devstral-small-latest", "name": "Devstral Small", "context": 131072, "pricing": "verify", "workflows": ["agentic"], "use_case": "Agente de ingeniería de software compatible con OpenCode."},
@@ -195,6 +217,7 @@ CATEGORY_COVERS = {
     "github_builds": "/covers/github_builds.jpg",
     "genai_marketing": "/covers/genai_marketing.jpg",
     "budgets": "/covers/open_models.jpg",
+    "local_models": "/covers/open_models.jpg",
 }
 
 CURATED_BUDGET_ITEMS = [
@@ -468,8 +491,15 @@ def _fetch_huggingface_trending() -> tuple[list[dict], str | None]:
     return items[:8], None
 
 
-def discover_all(catalog: dict | None = None, key_lookup=None) -> dict:
+def discover_all(catalog: dict | None = None, key_lookup=None, force: bool = False) -> dict:
     """Scan public free catalogs & emerging providers for the Discovery Agent."""
+    now = time.monotonic()
+    with _RADAR_LOCK:
+        if not force and _RADAR_CACHE["data"] and (now - _RADAR_CACHE["ts"]) < RADAR_TTL_SECONDS:
+            cached = dict(_RADAR_CACHE["data"])
+            cached["cached"] = True
+            return cached
+
     existing_providers = (catalog or {}).get("providers") or {}
     existing_models = set()
     for pid, prov in existing_providers.items():
@@ -486,7 +516,9 @@ def discover_all(catalog: dict | None = None, key_lookup=None) -> dict:
             "signup": spec["signup"],
             "tier": spec["tier"],
             "quota_summary": spec["quota_summary"],
+            "quota_summary_en": spec.get("quota_summary_en") or spec["quota_summary"],
             "free_note": spec["free_note"],
+            "free_note_en": spec.get("free_note_en") or spec["free_note"],
             "has_logo": bool(logos.provider_logo(pid)),
             "already_added": pid in existing_providers,
             "models": spec["models"],
@@ -591,13 +623,46 @@ def discover_all(catalog: dict | None = None, key_lookup=None) -> dict:
         prov["offered_models"] = merged
 
     errors = [e for e in (or_err, oc_err, hf_err) if e]
-    return {
+    result = {
         "providers": provider_candidates,
         "candidates": candidates[:40],
         "sources": DISCOVERY_SOURCES,
+        "source_status": [
+            {"name": "OpenRouter :free", "ok": not or_err, "error": or_err, "count": len(or_items)},
+            {"name": "OpenCode Zen", "ok": not oc_err, "error": oc_err, "count": len(oc_items)},
+            {"name": "Hugging Face", "ok": not hf_err, "error": hf_err, "count": len(hf_items)},
+        ],
         "errors": errors,
         "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+    with _RADAR_LOCK:
+        _RADAR_CACHE["ts"] = time.monotonic()
+        _RADAR_CACHE["data"] = result
+    return result
+
+
+def _fetch_ollama_library() -> tuple[list[dict], str | None]:
+    """Parse https://ollama.com/library (HTML server-rendered): nombre y descripcion.
+    Fuente de novedades de modelos locales open source (TS-D016, P-016)."""
+    try:
+        raw = _fetch_bytes("https://ollama.com/library", timeout=10, limit=2_000_000)
+    except Exception:
+        return [], "Ollama Library no respondió en este momento"
+    text = raw.decode("utf-8", "ignore")
+    out = []
+    seen = set()
+    for m in re.finditer(r'href="/library/([a-z0-9][a-z0-9.-]*)"([^>]*)>([^<]{1,80})<', text):
+        name = m.group(1)
+        if name in seen:
+            continue
+        seen.add(name)
+        tail = text[m.end():m.end() + 500]
+        desc_m = re.search(r"<p[^>]*>([^<]{20,220})</p>", tail)
+        desc = _strip_html(html.unescape(desc_m.group(1)), 160) if desc_m else ""
+        out.append({"name": name, "description": desc})
+        if len(out) >= 8:
+            break
+    return out, None
 
 
 def _is_usable_feed_image(url: str | None) -> str | None:
@@ -921,6 +986,7 @@ def fetch_news(catalog: dict | None = None, force: bool = False) -> dict:
         f_yt_fire = pool.submit(_fetch_xml_feed, "https://www.youtube.com/feeds/videos.xml?channel_id=UCsBjURrPoezykLs9EqgamOA", "YouTube · Fireship", "github_builds", 2, "YouTube")
         f_yt_wolfe = pool.submit(_fetch_xml_feed, "https://www.youtube.com/feeds/videos.xml?channel_id=UChpleBmo18P08aKCIgti38g", "YouTube · Matt Wolfe", "genai_marketing", 2, "YouTube")
         f_gh = pool.submit(_fetch_github_ai_builds)
+        f_ol = pool.submit(_fetch_ollama_library)
 
         or_models, or_err = f_or.result()
         oc_models, oc_err = f_oc.result()
@@ -934,6 +1000,7 @@ def fetch_news(catalog: dict | None = None, force: bool = False) -> dict:
         reddit_posts = f_reddit_llama.result()
         yt_posts = f_yt_dotcsv.result() + f_yt_midu.result() + f_yt_fire.result() + f_yt_wolfe.result()
         gh_builds = f_gh.result()
+        ol_models, ol_err = f_ol.result()
 
     items = []
     # 1. Actionable newly released free models from OpenCode Zen & OpenRouter
@@ -994,6 +1061,42 @@ def fetch_news(catalog: dict | None = None, force: bool = False) -> dict:
                 "workflows": m.get("workflows") or ["vibecoding"],
             },
         })
+
+    # 1b. Novedades de modelos locales open source (Ollama Library) con fit real
+    # contra la maquina que corre el gateway (TS-D016: solo lo que cabe).
+    if ol_models:
+        try:
+            hw = hardware.detect_hardware()
+            usable = hardware._usable_budget_gb(
+                hw.get("ram_gb") or 8.0, hw.get("unified_memory", True), hw.get("vram_gb"))
+        except Exception:
+            usable = 8.0
+        for m in ol_models[:4]:
+            name = m["name"]
+            local = next((e for e in hardware.LOCAL_OPEN_MODELS
+                          if e["id"].split(":")[0] == name), None)
+            if local:
+                detalle = f"{local['params']} · {local['quant']} · ~{local['ram_gb']} GB"
+                veredicto = ("corre en tu máquina" if local["ram_gb"] <= usable
+                             else "no cabe en GPU, iría por CPU/RAM")
+            else:
+                detalle = (m.get("description") or "").strip()
+                veredicto = "fit sin analizar: consulta /api/hardware/recommend"
+            items.append({
+                "id": f"local-ollama-{name}",
+                "category": "local_models",
+                "source": "Ollama Library",
+                "media_type": "Modelo Local",
+                "title": f"{name} en Ollama Library",
+                "title_es": f"{name} en Ollama Library",
+                "title_en": f"{name} on Ollama Library",
+                "summary": f"{detalle}. {veredicto} (budget usable ~{usable} GB).",
+                "summary_es": f"{detalle}. {veredicto} (budget usable ~{usable} GB).",
+                "summary_en": f"{detalle}. {veredicto} (usable budget ~{usable} GB).",
+                "url": f"https://ollama.com/library/{name}",
+                "published_at": "",
+                "sort_ts": 0,
+            })
 
     for post in agent_releases:
         post["category"] = "coding_agents"
