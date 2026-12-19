@@ -44,7 +44,7 @@ fi
 
 if [ "$SRC_DIR" != "$INSTALL_DIR" ]; then
   mkdir -p "$INSTALL_DIR"
-  for item in server.py control.py detect.py discover_radar.py hardware.py health.py keychain.py logos.py routing.py connect_agents.py panel.html app.js styles.css catalog.example.json README.md; do
+  for item in server.py control.py detect.py discover_radar.py auto_sync.py profiles.py hardware.py health.py keychain.py logos.py routing.py connect_agents.py refresh_reasoning.py panel.html app.js styles.css catalog.example.json README.md INSTALL-SELVA.md; do
     if [ -f "$SRC_DIR/$item" ]; then
       cp "$SRC_DIR/$item" "$INSTALL_DIR/$item"
     fi

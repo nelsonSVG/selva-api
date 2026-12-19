@@ -28,11 +28,16 @@ def models():
             "context": route["context"],
         })
     for provider_id, provider in catalog["providers"].items():
+        if provider.get("enabled", True) is False:
+            continue
         for model_id, meta in provider["models"].items():
+            if meta.get("pricing") == "retired" or meta.get("enabled", True) is False:
+                continue
             out.append({
                 "id": f"{provider_id}/{model_id}",
                 "name": meta.get("name", model_id),
                 "context": meta.get("context") or 262144,
+                "reasoning": meta.get("reasoning"),
             })
     return out
 
@@ -127,24 +132,29 @@ def dsh(entries, token):
     if not path.exists():
         return None
     text = path.read_text()
-    block = ["    " + PROVIDER + ":", "      displayName: Selva API",
-             "      apiKeyEnv: SELVA_API_KEY", "      api: openai-completions",
-             "      baseURL: " + BASE, "      models:"]
+    block = ["      " + PROVIDER + ":", "        displayName: Selva API",
+             "        apiKeyEnv: SELVA_API_KEY", "        api: openai-completions",
+             "        baseURL: " + BASE, "        models:"]
     for model in entries:
-        block.append("        - id: " + model["id"])
-        block.append('          name: "' + model["name"] + '"')
-        block.append("          contextWindow: " + str(model["context"]))
-        block.append("          maxTokens: 262144")
+        block.append("          - id: " + json.dumps(model["id"], ensure_ascii=False))
+        block.append("            name: " + json.dumps(model["name"], ensure_ascii=False))
+        block.append("            contextWindow: " + str(model["context"]))
+        block.append("            maxTokens: 262144")
+        efforts = (model.get("reasoning") or {}).get("efforts") or {}
+        if efforts:
+            block.append("            reasoningEfforts:")
+            for level, value in efforts.items():
+                if level in ("minimal", "low", "medium", "high", "xhigh", "max") and isinstance(value, str) and value:
+                    block.append("              " + level + ": " + json.dumps(value))
     replacement = "\n".join(block)
-    pattern = r"\n    " + PROVIDER + r":\n(?:      .*\n)*"
-    if re.search(pattern, text):
-        text = re.sub(pattern, "\n" + replacement + "\n", text, count=1)
-    else:
-        match = re.search(r"\n    providers:\n", text)
-        if not match:
-            return None
-        position = match.end()
-        text = text[:position] + replacement + "\n" + text[position:]
+    # Remove the old misplaced entry and any previously managed provider entry.
+    text = re.sub(r"(?m)^    selva:\n(?: {6,}[^\n]*\n)*", "", text)
+    text = re.sub(r"(?m)^      selva:\n(?: {8,}[^\n]*\n)*", "", text)
+    match = re.search(r"(?m)^    providers:\n", text)
+    if not match:
+        return None
+    position = match.end()
+    text = text[:position] + replacement + "\n" + text[position:]
     atomic_write(path, text)
     env_path = HOME / ".dsh/.env"
     lines = env_path.read_text().splitlines() if env_path.exists() else []

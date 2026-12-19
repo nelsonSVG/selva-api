@@ -10,8 +10,9 @@ Gateway local de modelos para el equipo **SELVA**. Una sola URL (`http://127.0.0
 
 ## Proveedores incluidos
 
-- **Catálogo inicial gratuito ($0 / sin saldo requerido)**: **OpenCode Zen**, **OpenRouter (`:free`)**, **Groq**, **Google AI Studio (Gemini)**, **CheaperInference**, **RunComputer**, **Cloudflare Workers AI**, **Fortytwo**, **Hugging Face** y **NVIDIA NIM**.
-- **Descubribles en 1 clic**: **Cerebras Inference**, **SambaNova Cloud**, **GitHub Models**, **Cohere** y **Mistral** (separado para verificar cuota/saldo según cuenta).
+- **Catálogo inicial gratuito ($0 / sin saldo requerido)**: **OpenCode Zen**, **OpenRouter (`:free`)**, **Groq**, **Google AI Studio (Gemini)**, **CheaperInference**, **RunComputer**, **Cloudflare Workers AI**, **Fortytwo**, **Hugging Face**, **NVIDIA NIM**, **Z.AI (GLM Flash)**, **SambaNova** y **Kilo Gateway**.
+- **En catálogo para verificar o con trial**: **Mistral** `[VERIFICAR]`, **Requesty** `[VERIFICAR]`, **SenseNova** `[VERIFICAR]`, **SEA-LION** `[PROMO]` trial y **Cohere** `[PROMO]` trial (sin uso comercial).
+- **Descubribles en 1 clic**: **Cerebras Inference** y **GitHub Models**.
 - **Opcionales de pago y personalizados**: **OpenAI**, **Anthropic**, **DeepSeek Direct**, **Moonshot / Kimi**, **Z.ai / GLM**, **Together AI** o cualquier endpoint HTTPS compatible con OpenAI.
 
 ## Rutas inteligentes y failover (`selva/auto-*`)

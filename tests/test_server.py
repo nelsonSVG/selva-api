@@ -171,8 +171,9 @@ class ApiTests(unittest.TestCase):
         self.assertNotIn(b"synthetic-key", data)
         parsed = json.loads(data)
         self.assertEqual(parsed["providers"][0]["id"], "stub")
-        self.assertEqual(len(parsed["virtual_routes"]), 6)
-        self.assertTrue(len(parsed["workflow_guide"]) >= 5)
+        self.assertEqual(len(parsed["virtual_routes"]), 7)
+        self.assertTrue(len(parsed["workflow_guide"]) >= 6)
+        self.assertIn("selva/auto-visual", [r["alias"] for r in parsed["virtual_routes"]])
 
     def test_state_without_session_is_rejected(self):
         self.cookie = None
@@ -208,6 +209,14 @@ class ApiTests(unittest.TestCase):
         ids = [m["id"] for m in json.loads(data)["data"]]
         self.assertIn("selva/auto-agentic", ids)
         self.assertIn("stub/model", ids)
+
+    def test_models_expose_provider_reasoning_metadata(self):
+        server.INDEX["stub/model"]["reasoning"] = {"supported": True, "efforts": {"low": "low", "high": "high"}}
+        status, data, _, _ = self.request("GET", "/v1/models", auth=True)
+        model = next(item for item in json.loads(data)["data"] if item["id"] == "stub/model")
+        self.assertEqual(status, 200)
+        self.assertEqual(model["reasoningEfforts"], {"low": "low", "high": "high"})
+        self.assertEqual(model["context_length"], 128000)
 
     def test_chat_proxies_and_rewrites_model(self):
         headers = self.session_headers()
@@ -608,6 +617,80 @@ class KeychainTests(unittest.TestCase):
                     self.assertEqual(keychain.get("gemini"), "key-two")
                     keychain.delete("gemini")
                     self.assertIsNone(keychain.get("gemini"))
+
+
+class RoutingTests(unittest.TestCase):
+    def setUp(self):
+        # Isolate from the live health.json: ranking must start with no health data.
+        self._tmp = tempfile.TemporaryDirectory()
+        self._saved_state_path = health.STATE_PATH
+        health.STATE_PATH = Path(self._tmp.name) / "health.json"
+        health._cooldowns.clear()
+        health._last_routes.clear()
+
+    def tearDown(self):
+        health.STATE_PATH = self._saved_state_path
+        health._cooldowns.clear()
+        self._tmp.cleanup()
+
+    def test_canonical_identity_across_providers(self):
+        self.assertEqual(routing.canonical_model_slug("muse-ember-1.1", "cheaperinference"), "muse-ember-1.1")
+        self.assertEqual(routing.canonical_model_slug("meta/muse-ember-1.1:free", "openrouter"), "muse-ember-1.1")
+        self.assertEqual(routing.canonical_model_slug("muse-ember-1.1-free", "opencode"), "muse-ember-1.1")
+        self.assertEqual(routing.canonical_model_slug("deepseek/deepseek-v4.1-flash-1017:free", "fortytwo"), "deepseek-v4.1-flash-1017")
+        self.assertEqual(routing.canonical_model_slug("nvidia/nemotron-3-ultra-550b-a55b:free", "openrouter"), "nemotron-3-ultra-550b-a55b")
+
+    def test_muse_clusters_but_direct_provider_wins_by_default(self):
+        index = {}
+        entries = [
+            ("cheaperinference", "muse-ember-1.1", {"vibecoding"}),
+            ("openrouter", "meta/muse-ember-1.1:free", {"vibecoding"}),
+        ]
+        for pid, mid, wfs in entries:
+            index[f"{pid}/{mid}"] = {
+                "alias": f"{pid}/{mid}", "provider": pid, "provider_name": pid,
+                "model_id": mid, "base_url": "https://example.invalid/v1",
+                "name": mid, "context": 1048576, "pricing": "free", "workflows": sorted(wfs),
+            }
+        # Both start without health data, so quality ties and provider order decides.
+        ranked = routing.rank_candidates("selva/auto-vibecoding", index, health, lambda p: ["k"])
+        self.assertEqual(ranked[0]["alias"], "cheaperinference/muse-ember-1.1")
+        self.assertEqual(ranked[1]["alias"], "openrouter/meta/muse-ember-1.1:free")
+
+        # Muse is a vibecoding model, so it should outrank a generic fast model there.
+        index["groq/openai/gpt-oss-120b"] = {
+            "alias": "groq/openai/gpt-oss-120b", "provider": "groq", "provider_name": "Groq",
+            "model_id": "openai/gpt-oss-120b", "base_url": "https://api.groq.com/openai/v1",
+            "name": "GPT OSS", "context": 131072, "pricing": "free", "workflows": ["fast"],
+        }
+        health._cooldowns.clear()
+        vibecoding = [c["alias"] for c in routing.rank_candidates("selva/auto-vibecoding", index, health, lambda p: ["k"])]
+        self.assertEqual(vibecoding, ["cheaperinference/muse-ember-1.1", "openrouter/meta/muse-ember-1.1:free"])
+
+    def test_same_model_fails_over_to_other_provider_after_429(self):
+        index = {
+            "cheaperinference/deepseek-v4.1-flash-1017": {
+                "alias": "cheaperinference/deepseek-v4.1-flash-1017", "provider": "cheaperinference",
+                "provider_name": "CheaperInference", "model_id": "deepseek-v4.1-flash-1017",
+                "base_url": "https://example.invalid/v1", "name": "DeepSeek", "context": 1048576,
+                "pricing": "free", "workflows": ["agentic"],
+            },
+            "runcomputer/deepseek-v4.1-flash-1017": {
+                "alias": "runcomputer/deepseek-v4.1-flash-1017", "provider": "runcomputer",
+                "provider_name": "RunComputer", "model_id": "deepseek-v4.1-flash-1017",
+                "base_url": "https://example.invalid/v1", "name": "DeepSeek", "context": 1048576,
+                "pricing": "free", "workflows": ["agentic"],
+            },
+        }
+        ranked = routing.rank_candidates("selva/auto-agentic", index, health, lambda p: ["k"])
+        self.assertEqual({routing.canonical_model_slug(c["model_id"], c["provider"]) for c in ranked},
+                         {"deepseek-v4.1-flash-1017"})
+        self.assertEqual(len(ranked), 2)
+
+        health._cooldowns["cheaperinference/deepseek-v4.1-flash-1017"] = 10_000_000.0 + health.time.monotonic()
+        ranked = routing.rank_candidates("selva/auto-agentic", index, health, lambda p: ["k"])
+        self.assertEqual(ranked[0]["alias"], "runcomputer/deepseek-v4.1-flash-1017")
+        health._cooldowns.clear()
 
 
 if __name__ == "__main__":

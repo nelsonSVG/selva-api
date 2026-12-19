@@ -167,8 +167,8 @@ def agents_state():
     return result
 
 
-def discover_free(catalog=None, key_lookup=None):
-    return discover_radar.discover_all(catalog=catalog, key_lookup=key_lookup)
+def discover_free(catalog=None, key_lookup=None, force=False):
+    return discover_radar.discover_all(catalog=catalog, key_lookup=key_lookup, force=force)
 
 
 def validate_provider(payload):

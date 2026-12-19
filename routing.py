@@ -1,5 +1,14 @@
-"""Smart virtual routing, automatic failover ranking, and Anthropic <-> OpenAI translation."""
+"""Smart virtual routing, model-first failover ranking, and Anthropic <-> OpenAI translation.
+
+Ranking philosophy: the *model* decides. Candidates are grouped by canonical
+model identity, scored per workflow, and only then compared across providers.
+Within the same model, direct provider endpoints always run before
+aggregators (OpenRouter, Hugging Face, GitHub Models) so a 429 on a fast
+direct connection retries the identical model elsewhere instead of silently
+downgrading quality.
+"""
 import json
+import re
 import secrets
 
 VIRTUAL_ROUTES = [
@@ -8,7 +17,7 @@ VIRTUAL_ROUTES = [
         "name": "Auto · Agéntico (OpenCode / Tool Calling)",
         "workflow": "agentic",
         "context": 262144,
-        "description": "Prioriza modelos con mejor ejecución de herramientas y edición multiarchivo; rota claves y proveedores ante 429.",
+        "description": "Edición multiarchivo y tool calling estricto. Empieza por DeepSeek V4.1 Flash (directo, luego RunComputer y Fortytwo), después Muse Ember y Nemotron.",
         "recommended_for": ["OpenCode", "KiloCode", "Claude Code", "Codex CLI"],
     },
     {
@@ -16,7 +25,7 @@ VIRTUAL_ROUTES = [
         "name": "Auto · Vibecoding (Fluidez UI + Código)",
         "workflow": "vibecoding",
         "context": 262144,
-        "description": "Equilibra velocidad de respuesta, contexto amplio y calidad creativa para iterar componentes y flujos.",
+        "description": "Iteración rápida de UI. Empieza por Muse Ember 1.1 (CheaperInference, con OpenRouter como respaldo del mismo modelo), sigue DeepSeek V4.1 Flash y Gemma 4.",
         "recommended_for": ["OpenCode", "ZCode", "Antigravity"],
     },
     {
@@ -24,7 +33,7 @@ VIRTUAL_ROUTES = [
         "name": "Auto · Razonamiento (Arquitectura y Debug)",
         "workflow": "reasoning",
         "context": 163840,
-        "description": "Enruta a DeepSeek R1, Qwen3, Nemotron y Fortytwo para planes técnicos y errores difíciles.",
+        "description": "Planes técnicos y bugs difíciles. Empieza por Nemotron 3 Ultra 550B y SubQ Savant 1.4, luego DeepSeek V4.1 Flash y Nemotron 3.5.",
         "recommended_for": ["OpenCode", "DeepSeek Harness", "Claude Code"],
     },
     {
@@ -32,16 +41,24 @@ VIRTUAL_ROUTES = [
         "name": "Auto · Rápido (Baja latencia)",
         "workflow": "fast",
         "context": 131072,
-        "description": "Usa Groq, Cloudflare FP8 y modelos Flash para autocompletado y cambios puntuales.",
+        "description": "Autocompletado y cambios puntuales. GPT-OSS 120B y 20B en Groq, Qwen en Groq y Gemini Flash por debajo de 400 ms.",
         "recommended_for": ["Codex CLI", "ZCode", "OpenCode"],
     },
     {
         "alias": "selva/auto-long",
-        "name": "Auto · Contexto largo (1M–4M tokens)",
+        "name": "Auto · Contexto largo (1M a 4M tokens)",
         "workflow": "long_context",
         "context": 1048576,
-        "description": "Selecciona Gemini 1M, SubQ Savant 4M y Qwen3 262K para leer repositorios completos.",
+        "description": "Repositorios completos y logs extensos. SubQ Savant 1.4 (4.2M), DeepSeek V4.1 Flash y Muse Ember (1M), Gemini Flash.",
         "recommended_for": ["OpenCode", "KiloCode", "Claude Code"],
+    },
+    {
+        "alias": "selva/auto-visual",
+        "name": "Auto · Visual (Prototipos e Iteración UI)",
+        "workflow": "visual",
+        "context": 1048576,
+        "description": "Maquetas HTML y capturas. Gemini 4 Hydrogen y Gemini Flash primero, luego Muse Ember y DeepSeek V4.1 Flash.",
+        "recommended_for": ["Antigravity", "OpenCode", "ZCode"],
     },
     {
         "alias": "selva/auto",
@@ -62,7 +79,7 @@ WORKFLOW_GUIDE = [
         "route": "selva/auto-agentic",
         "summary": "Edición autónoma de múltiples archivos, ejecución de terminal y tool calling estricto.",
         "agents": "OpenCode (principal), KiloCode, Claude Code, Codex CLI",
-        "tip": "Usa modelos con contexto >= 128K y evita modelos con fallos de formato JSON en herramientas.",
+        "tip": "DeepSeek V4.1 Flash 1017 es la primera opción: existe en CheaperInference, RunComputer y Fortytwo, así que si un proveedor da 429 el mismo modelo se reintenta en el siguiente.",
     },
     {
         "id": "vibecoding",
@@ -70,7 +87,7 @@ WORKFLOW_GUIDE = [
         "route": "selva/auto-vibecoding",
         "summary": "Respuestas ágiles para prototipar pantallas, estilos y refactorizar en conversación continua.",
         "agents": "OpenCode, ZCode, Antigravity",
-        "tip": "Gemini 2.5 Flash, Qwen3 Coder y OpenCode Zen Free ofrecen gran fluidez sin agotar rápido las cuotas.",
+        "tip": "Muse Ember 1.1 responde muy rápido en CheaperInference; OpenRouter queda solo como respaldo del mismo modelo cuando se agota la cuota directa. Razonamiento interno: pide max_tokens de 1024 o más.",
     },
     {
         "id": "reasoning",
@@ -78,7 +95,7 @@ WORKFLOW_GUIDE = [
         "route": "selva/auto-reasoning",
         "summary": "Análisis de arquitectura, migraciones y bugs complejos antes de editar código.",
         "agents": "OpenCode (plan), DeepSeek Harness, Claude Code",
-        "tip": "DeepSeek R1, Qwen3 32B/235B y Fortytwo Swarm destacan en trazas largas y validación lógica.",
+        "tip": "Nemotron 3 Ultra 550B y SubQ Savant 1.4 sostienen trazas largas. Muse Ember razona antes de responder, así que pide max_tokens de 1024 o más.",
     },
     {
         "id": "fast",
@@ -86,34 +103,59 @@ WORKFLOW_GUIDE = [
         "route": "selva/auto-fast",
         "summary": "Respuestas en milisegundos para commits, utilidades y ediciones pequeñas.",
         "agents": "Codex CLI, ZCode, tareas rápidas en OpenCode",
-        "tip": "Groq y Cloudflare Workers AI FP8 suelen responder por debajo de 400 ms en el nivel gratuito.",
+        "tip": "Groq con GPT-OSS es el más veloz (alrededor de 277 ms) con 131K de contexto; Gemini Flash ayuda cuando necesitas más ventana.",
     },
     {
         "id": "long_context",
-        "title": "Contexto Largo (1M–4M)",
+        "title": "Contexto Largo (1M a 4M)",
         "route": "selva/auto-long",
         "summary": "Auditoría de codebases grandes, logs extensos o documentación completa en un solo prompt.",
         "agents": "OpenCode, KiloCode",
-        "tip": "Gemini 2.5 Flash/Pro (1M) y RunComputer SubQ Savant (4M) evitan truncar el contexto.",
+        "tip": "SubQ Savant 1.4 llega a 4.2M de contexto; DeepSeek V4.1 Flash y Muse Ember cubren 1M con mejor calidad de código.",
+    },
+    {
+        "id": "visual",
+        "title": "Prototipos Visuales",
+        "route": "selva/auto-visual",
+        "summary": "Maquetas HTML, pantallas y capturas para iterar diseño rápido.",
+        "agents": "Antigravity, OpenCode, ZCode",
+        "tip": "Gemini 4 Hydrogen es el mejor para iterar prototipos visuales por su multimodalidad y velocidad; Gemini Flash como respaldo.",
     },
 ]
 
+# Direct provider endpoints first, aggregators last. OpenRouter, Hugging Face
+# and GitHub Models stay in the rotation as same-model backups only.
+DIRECT_PROVIDERS = {
+    "cheaperinference",
+    "runcomputer",
+    "fortytwo",
+    "groq",
+    "gemini",
+    "nvidia",
+    "cerebras",
+    "sambanova",
+    "cloudflare",
+    "mistral",
+    "cohere",
+}
+AGGREGATOR_PROVIDERS = {"openrouter", "huggingface", "github"}
+
 PREFERRED_PROVIDER_ORDER = {
-    "opencode": 0,
-    "openrouter": 1,
-    "gemini": 2,
-    "groq": 3,
-    "cheaperinference": 4,
-    "runcomputer": 5,
+    "cheaperinference": 0,
+    "runcomputer": 1,
+    "fortytwo": 2,
+    "gemini": 3,
+    "groq": 4,
+    "nvidia": 5,
     "cerebras": 6,
     "sambanova": 7,
-    "nvidia": 8,
-    "huggingface": 9,
-    "fortytwo": 10,
-    "cloudflare": 11,
-    "github": 12,
-    "cohere": 13,
-    "mistral": 25,
+    "cloudflare": 8,
+    "opencode": 9,
+    "openrouter": 30,
+    "huggingface": 31,
+    "github": 32,
+    "cohere": 33,
+    "mistral": 34,
     "deepseek": 40,
     "moonshot": 41,
     "zhipu": 42,
@@ -124,16 +166,137 @@ PREFERRED_PROVIDER_ORDER = {
     "lmstudio": 61,
 }
 
+# Canonical model identity: quality tier per workflow (higher is better).
+# Keys are canonical model slugs; values map workflow -> 0..100 score.
+MODEL_QUALITY = {
+    "deepseek-v4.1-flash-1017": {
+        "agentic": 92, "vibecoding": 84, "reasoning": 82,
+        "fast": 62, "long_context": 88, "visual": 70,
+    },
+    "muse-ember-1.1": {
+        "agentic": 84, "vibecoding": 92, "reasoning": 80,
+        "fast": 70, "long_context": 86, "visual": 76,
+    },
+    "subq-savant-1.4": {
+        "agentic": 74, "vibecoding": 70, "reasoning": 90,
+        "fast": 52, "long_context": 95, "visual": 64,
+    },
+    "nemotron-3-ultra-550b-a55b": {
+        "agentic": 80, "vibecoding": 68, "reasoning": 93,
+        "fast": 40, "long_context": 84, "visual": 62,
+    },
+    "nemotron-3.5-lightning-30b-a3b": {
+        "agentic": 66, "vibecoding": 72, "reasoning": 64,
+        "fast": 80, "long_context": 78, "visual": 58,
+    },
+    "nemotron-3.5-super-vl-120b-a12b": {
+        "agentic": 70, "vibecoding": 68, "reasoning": 66,
+        "fast": 60, "long_context": 80, "visual": 88,
+    },
+    "gemini-4-hydrogen": {
+        "agentic": 72, "vibecoding": 88, "reasoning": 74,
+        "fast": 82, "long_context": 80, "visual": 95,
+    },
+    "gemini-3.8-flash": {
+        "agentic": 74, "vibecoding": 84, "reasoning": 76,
+        "fast": 86, "long_context": 84, "visual": 86,
+    },
+    "gemini-3.5-flash": {
+        "agentic": 68, "vibecoding": 78, "reasoning": 70,
+        "fast": 80, "long_context": 78, "visual": 80,
+    },
+    "gemini-3.5-flash-lite": {
+        "agentic": 52, "vibecoding": 68, "reasoning": 50,
+        "fast": 88, "long_context": 72, "visual": 70,
+    },
+    "gpt-oss-120b": {
+        "agentic": 76, "vibecoding": 72, "reasoning": 78,
+        "fast": 92, "long_context": 60, "visual": 54,
+    },
+    "gpt-oss-20b": {
+        "agentic": 62, "vibecoding": 66, "reasoning": 60,
+        "fast": 90, "long_context": 52, "visual": 48,
+    },
+    "qwen3.8-27b": {
+        "agentic": 70, "vibecoding": 74, "reasoning": 72,
+        "fast": 84, "long_context": 58, "visual": 56,
+    },
+    "qwen3.6-27b": {
+        "agentic": 66, "vibecoding": 70, "reasoning": 66,
+        "fast": 82, "long_context": 56, "visual": 54,
+    },
+    "gemma-4-31b-it": {
+        "agentic": 60, "vibecoding": 80, "reasoning": 62,
+        "fast": 58, "long_context": 66, "visual": 74,
+    },
+    "gemma-4-26b-a4b-it": {
+        "agentic": 54, "vibecoding": 74, "reasoning": 56,
+        "fast": 66, "long_context": 62, "visual": 70,
+    },
+    "flint-v1.1": {
+        "agentic": 68, "vibecoding": 78, "reasoning": 58,
+        "fast": 72, "long_context": 60, "visual": 66,
+    },
+    "beam-contributor": {
+        "agentic": 62, "vibecoding": 60, "reasoning": 58,
+        "fast": 64, "long_context": 58, "visual": 56,
+    },
+}
+
+# Small, stable nudges so a preferred model wins ties without overriding health.
+DEFAULT_QUALITY = 55
+AGGREGATOR_PENALTY = 6
+_BRAND_PREFIXES = (
+    "meta/", "nvidia/", "google/", "recursive/", "openai/", "qwen/",
+    "moonshotai/", "deepseek-ai/", "deepseek/", "qwen-ai/",
+)
+
+
+def _strip_brand(slug: str) -> str:
+    for prefix in _BRAND_PREFIXES:
+        if slug.startswith(prefix):
+            return slug[len(prefix):]
+    return slug
+
+
+def canonical_model_slug(model_id: str, provider_id: str = "") -> str:
+    """Collapse provider-specific ids into one shared model identity.
+
+    CheaperInference `muse-ember-1.1`, OpenRouter `meta/muse-ember-1.1:free`
+    and OpenCode `muse-ember-1.1-free` all resolve to `muse-ember-1.1`.
+    """
+    slug = str(model_id or "").strip()
+    for suffix in (":free", ":fastest"):
+        if slug.endswith(suffix):
+            slug = slug[: -len(suffix)]
+    slug = slug.strip()
+    slug = _strip_brand(slug)
+    if provider_id == "opencode":
+        slug = re.sub(r"-free$", "", slug)
+    return slug.lower()
+
+
+def quality_for(canonical_slug: str, workflow: str | None) -> int:
+    tiers = MODEL_QUALITY.get(canonical_slug) or {}
+    if workflow and workflow in tiers:
+        return tiers[workflow]
+    if tiers:
+        return max(tiers.values())
+    return DEFAULT_QUALITY
+
 
 def is_virtual(model_name: str) -> bool:
     return model_name in VIRTUAL_MAP
 
 
 def rank_candidates(requested: str, index: dict, health_mod, key_lookup, allow_paid_fallback: bool = False):
-    """Return ordered list of candidate entries for a virtual route.
+    """Return ordered candidate entries for a virtual route (model-first).
 
-    Free-tier cloud APIs always rank before local runtimes, verify, and paid
-    models. Paid models are excluded unless allow_paid_fallback is True.
+    Grouping: every entry is bucketed by canonical model identity. Groups are
+    ordered by workflow quality, then health, then context. Inside a group the
+    same model is retried across providers, direct endpoints first, aggregators
+    last. Free-tier cloud APIs always rank before local runtimes, verify, and
+    paid models. Paid models are excluded unless allow_paid_fallback is True.
     """
     spec = VIRTUAL_MAP.get(requested)
     if not spec:
@@ -160,7 +323,7 @@ def rank_candidates(requested: str, index: dict, health_mod, key_lookup, allow_p
     else:
         candidates = [e for _, e in pool]
 
-    def sort_key(entry):
+    def entry_metrics(entry):
         pid = entry["provider"]
         mid = entry["model_id"]
         base_url = (entry.get("base_url") or "").strip().lower()
@@ -183,11 +346,77 @@ def rank_candidates(requested: str, index: dict, health_mod, key_lookup, allow_p
         local_rank = 1 if (pricing == "free" and is_local) else 0
         ms = h.get("ms") if status == "ok" and isinstance(h.get("ms"), int) else 9999
         prov_rank = PREFERRED_PROVIDER_ORDER.get(pid, 18)
+        agg_penalty = 1 if pid in AGGREGATOR_PROVIDERS and pid not in DIRECT_PROVIDERS else 0
         ctx = entry.get("context") or 0
-        return (1 if cd > 0 else 0, pricing_rank, local_rank, health_tier, prov_rank, ms, -ctx, entry["alias"])
+        cooldown_active = 1 if cd > 0 else 0
+        return {
+            "cooldown": cooldown_active,
+            "pricing": pricing_rank,
+            "local": local_rank,
+            "health": health_tier,
+            "prov": prov_rank,
+            "agg": agg_penalty,
+            "ms": ms,
+            "ctx": ctx,
+        }
 
-    candidates.sort(key=sort_key)
-    return candidates
+    # Build model groups, preserving the best provider metrics per group.
+    groups: dict[str, list[tuple[dict, dict]]] = {}
+    for entry in candidates:
+        slug = canonical_model_slug(entry["model_id"], entry["provider"])
+        groups.setdefault(slug, []).append((entry, entry_metrics(entry)))
+
+    ordered_groups = []
+    for slug, members in groups.items():
+        best = min(
+            (m for _, m in members),
+            key=lambda m: (m["cooldown"], m["pricing"], m["local"], m["health"], m["prov"], m["agg"], m["ms"]),
+        )
+        quality = quality_for(slug, target_wf)
+        agg_only = all(m["agg"] for _, m in members)
+        ordered_groups.append({
+            "slug": slug,
+            "quality": quality,
+            "agg_only": agg_only,
+            "best": best,
+            "members": members,
+        })
+
+    # Model-first ordering: quality desc, then health, then context, then name.
+    def group_key(group):
+        b = group["best"]
+        return (
+            b["cooldown"],
+            b["pricing"],
+            b["local"],
+            -group["quality"],
+            b["health"],
+            1 if group["agg_only"] else 0,
+            b["ms"],
+            -b["ctx"],
+            group["slug"],
+        )
+
+    ordered_groups.sort(key=group_key)
+
+    ordered = []
+    for group in ordered_groups:
+        def member_key(item):
+            entry, m = item
+            return (
+                m["health"],
+                m["agg"],
+                m["prov"],
+                m["ms"],
+                -m["ctx"],
+                entry["alias"],
+            )
+
+        for entry, _ in sorted(group["members"], key=member_key):
+            ordered.append(entry)
+
+    return ordered
+
 
 
 def _text_from_blocks(blocks) -> str:

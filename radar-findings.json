@@ -1,0 +1,170 @@
+{
+  "updated_at": "2026-12-14",
+  "source": "barrido selva-fb-reddit-sources (foros, HN, docs oficiales) + trackers verificados 2026-12-18",
+  "policy": "Solo APIs oficiales con dominio propio. Nada de scrapers tipo gpt4free ni evasión de límites. Los routers y resellers se listan con advertencia, nunca como fuente directa de confianza.",
+  "items": [
+    {
+      "id": "kado",
+      "name": "Kado",
+      "status": "GRATIS",
+      "base_url": "https://api.kado.so/v1",
+      "summary": "$0 permanente, sin tarjeta, compatible OpenAI chat y responses, tool calling. Modelos kado y kado-overflow (DeepSeek V4.1 Flash 1017, 128K). 60 req/min, 1000 req o 2M tokens/día.",
+      "warning": "Financiado con publicidad: inyecta ofertas contextuales en consultas comerciales. Probar en flujos de código antes de usar con clientes.",
+      "evidence": ["https://kado.so/docs/products/llm", "https://news.ycombinator.com/item?id=50865741"],
+      "note": "Ya está en el catálogo."
+    },
+    {
+      "id": "dahl",
+      "name": "Dahl Inference",
+      "status": "PROMO",
+      "base_url": "https://inference.dahl.global/v1",
+      "summary": "100M tokens de regalo al registrarse, sin tarjeta. Modelos dinámicos vía GET /v1/models (GLM-5.3-Flash y DeepSeek V4-Flash rotando en cómputo descentralizado Gonka).",
+      "warning": "Los tokens gratis se queman a los 7 días sin uso. Recargas solo con cripto. No confiar en nombres de modelo fijos.",
+      "evidence": ["https://inference.dahl.global/docs/tokens", "https://linux.do/t/topic/3322047"]
+    },
+    {
+      "id": "xkiro",
+      "name": "XKiro",
+      "status": "VERIFICAR",
+      "base_url": null,
+      "summary": "Plan free $0 con 46 modelos, 500K tokens/día (1M verificando por Telegram). Guías SDK OpenAI y Anthropic con tool calling.",
+      "warning": "Base URL sin confirmar en docs oficiales. Modelo reseller: términos de privacidad y comerciales sin verificar.",
+      "evidence": ["https://docs.xkiro.com/guides/pricing/", "https://docs.xkiro.com/api/overview/"]
+    },
+    {
+      "id": "longcat",
+      "name": "LongCat",
+      "status": "PROMO",
+      "base_url": "https://api.longcat.chat/openai",
+      "summary": "LongCat-2.0 GA, 1M contexto, 128K salida. Grant único de 10M tokens tras registro + KYC. No renueva.",
+      "warning": "Base URL de tercera parte (VERIFICAR oficial). Las cifras antiguas de 50M/día quedaron desmentidas.",
+      "evidence": ["https://linux.do/t/topic/3322047"]
+    },
+    {
+      "id": "llm7",
+      "name": "LLM7",
+      "status": "VERIFICAR",
+      "base_url": "https://api.llm7.io/v1",
+      "summary": "Términos de octubre 2026: 100K tokens en 24h rodantes, 60 RPM, clave requerida. El tier free NO incluye tool calling ni JSON mode.",
+      "warning": "Términos en conflicto entre junio y octubre. Nulo para agentes hasta re-verificar tool calling.",
+      "evidence": ["https://llm7.io"]
+    },
+    {
+      "id": "nararouter",
+      "name": "NaraRouter",
+      "status": "VERIFICAR",
+      "base_url": "https://router.naraya.ai/v1",
+      "summary": "Router OpenAI-compatible: 5M tokens/día compartidos entre cuentas, 5 modelos abiertos con tools confirmados en prueba en vivo.",
+      "warning": "Reseller. Exige vincular cuenta de Telegram antes de llamar /v1. Límites contradictorios entre fuentes.",
+      "evidence": ["https://pypi.org/project/ficelle-router/"]
+    },
+    {
+      "id": "bytez",
+      "name": "Bytez",
+      "status": "PROMO",
+      "base_url": "https://api.bytez.com/models/v1",
+      "summary": "$1 en créditos que se renuevan cada 4 semanas. Solo modelos abiertos de hasta 7B en free, 1 concurrent.",
+      "warning": "Débil para código agéntico por el tope de 7B.",
+      "evidence": ["https://docs.bytez.com"]
+    },
+    {
+      "id": "scaleway",
+      "name": "Scaleway Generative APIs",
+      "status": "PROMO",
+      "base_url": "https://api.scaleway.ai/v1",
+      "summary": "1M tokens gratis una vez, luego pay-as-you-go.",
+      "warning": "Requiere cuenta con facturación configurada.",
+      "evidence": ["https://www.scaleway.com/en/docs/generative-apis/faq/"]
+    },
+    {
+      "id": "aihubmix",
+      "name": "AIHubMix",
+      "status": "VERIFICAR",
+      "base_url": "https://aihubmix.com/v1",
+      "summary": "Unos 40 modelos free: 100-500 req/día por modelo, 1M tokens/día, 5 RPM. GLM-5.x, Kimi K3, MiniMax M3, MiMo. Probado por el tracker de aditya1271.",
+      "warning": "Router agregador: revisar términos de privacidad antes de código privado.",
+      "evidence": ["https://raw.githubusercontent.com/aditya1271/free-llm-list/main/README.md"]
+    },
+    {
+      "id": "routeway",
+      "name": "Routeway",
+      "status": "VERIFICAR",
+      "base_url": "https://api.routeway.ai/v1",
+      "summary": "200 req/día en modelos :free, la lista rota. muse-glimmer-30b:free probado por tracker.",
+      "warning": "Router. Lista de free rota sin aviso.",
+      "evidence": ["https://raw.githubusercontent.com/aditya1271/free-llm-list/main/README.md"]
+    },
+    {
+      "id": "pollinations",
+      "name": "Pollinations",
+      "status": "VERIFICAR",
+      "base_url": "https://gen.pollinations.ai/v1",
+      "summary": "Grant diario de créditos pollen. gpt-5.4-nano probado por tracker.",
+      "warning": "Sistema experimental: 402 cuando el saldo diario llega a cero.",
+      "evidence": ["https://raw.githubusercontent.com/aditya1271/free-llm-list/main/README.md"]
+    },
+    {
+      "id": "opentyphoon",
+      "name": "OpenTyphoon",
+      "status": "VERIFICAR",
+      "base_url": "https://api.opentyphoon.ai/v1",
+      "summary": "200 req/min sin tope diario. typhoon-v2.5-30b-a3b-instruct (Qwen3-30B afinado en tailandés, inglés funciona).",
+      "warning": "Verificar herramienta y privacidad; afinado tailandés.",
+      "evidence": ["https://raw.githubusercontent.com/aditya1271/free-llm-list/main/README.md"]
+    },
+    {
+      "id": "tokenharbor",
+      "name": "Token Harbor",
+      "status": "VERIFICAR",
+      "base_url": "https://tokenharbor.ai/v1",
+      "summary": "Allowance rodante de 7 días en modelos :free. deepseek-v4.1-flash:free probado.",
+      "warning": "Sin verificar email, cada request falla. Router joven: términos sin revisar.",
+      "evidence": ["https://raw.githubusercontent.com/aditya1271/free-llm-list/main/README.md"]
+    },
+    {
+      "id": "chutes",
+      "name": "Chutes.ai",
+      "status": "VERIFICAR",
+      "base_url": "https://llm.chutes.ai/v1",
+      "summary": "Inferencia descentralizada de modelos abiertos con catálogo público detectado por el tracker.",
+      "warning": "Free tier por confirmar en docs oficiales.",
+      "evidence": ["https://llm.chutes.ai"]
+    },
+    {
+      "id": "modelscope",
+      "name": "ModelScope",
+      "status": "VERIFICAR",
+      "base_url": "https://api-inference.modelscope.cn/v1",
+      "summary": "Inferencia free de ModelScope (Alibaba) con catálogo público. Cuota diaria por cuenta.",
+      "warning": "Requiere registro en ModelScope; términos de datos por revisar.",
+      "evidence": ["https://raw.githubusercontent.com/aditya1271/free-llm-list/main/README.md"]
+    },
+    {
+      "id": "ovhcloud",
+      "name": "OVHcloud AI Endpoints",
+      "status": "VERIFICAR",
+      "base_url": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+      "summary": "Modelos Olala anonymous free a 2 req/min por IP y modelo (clase 7B).",
+      "warning": "Solo modelos pequeños en anónimo; registro eleva cuota.",
+      "evidence": ["https://raw.githubusercontent.com/aditya1271/free-llm-list/main/README.md"]
+    },
+    {
+      "id": "opencode-zen-promo",
+      "name": "OpenCode Zen free",
+      "status": "PROMO",
+      "base_url": "https://opencode.ai/zen/v1",
+      "summary": "Rotación de modelos -free ya en catálogo.",
+      "warning": "Nota oficial: el tier free de chat exige el cliente OpenCode; otros clientes requieren plan pago. Varios modelos registran datos. Probar desde Selva antes de confiar.",
+      "evidence": ["https://opencode.ai/docs/console/models/"]
+    },
+    {
+      "id": "github-models",
+      "name": "GitHub Models",
+      "status": "MUERTO",
+      "base_url": null,
+      "summary": "Retirado el 30 de julio de 2026. Eliminado del radar y de la lista de sync.",
+      "warning": "Si reaparece una clave de GitHub en el llavero, no usar para inferencia.",
+      "evidence": ["https://github.com/marketplace/models"]
+    }
+  ]
+}

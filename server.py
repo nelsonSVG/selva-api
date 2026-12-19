@@ -4,6 +4,7 @@ Stdlib only. Binds 127.0.0.1 by default.
 """
 import argparse
 import hmac
+import hashlib
 import json
 import os
 import re
@@ -19,13 +20,16 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import unquote
 from urllib.request import Request, urlopen
 
+import auto_sync
 import control
 import detect
 import discover_radar
+import trackers
 import hardware
 import health
 import keychain
 import logos
+import profiles
 import routing
 
 ROOT = Path(__file__).resolve().parent
@@ -44,6 +48,10 @@ ALLOWED_FIELDS = {
 
 STATE_TTL = 20.0
 _STATE_CACHE = [None, None]
+
+# Providers that reject requests without a stable, non-PII safety_identifier.
+SAFETY_IDENTIFIER_PROVIDERS = {"kado"}
+SAFETY_IDENTIFIER = hashlib.sha256(b"svgvisual-selva-api-gateway").hexdigest()
 
 PRESETS = [
     # Gratuitos / Sin tarjeta ($0)
@@ -124,8 +132,8 @@ PRESETS = [
         "signup": "https://cloud.sambanova.ai",
         "free_note": "Gratis $0 · Tier gratuito sin tarjeta para DeepSeek R1 y Llama 3.3.",
         "starter_models": [
-            {"id": "DeepSeek-R1-Distill-Llama-70B", "name": "DeepSeek R1 Distill 70B", "context": 131072, "pricing": "free"},
-            {"id": "Meta-Llama-3.3-70B-Instruct", "name": "Llama 3.3 70B Instruct", "context": 131072, "pricing": "free"},
+            {"id": "gpt-oss-120b", "name": "GPT OSS 120B", "context": 131072, "pricing": "free"},
+            {"id": "gemma-4-31B-it", "name": "Gemma 4 31B IT", "context": 262144, "pricing": "free"},
         ],
     },
     {
@@ -158,6 +166,24 @@ PRESETS = [
             {"id": "qwen2.5-coder:7b", "name": "Qwen 2.5 Coder 7B (Local)", "context": 32768, "pricing": "free"},
         ],
     },
+    {
+        "id": "zai", "name": "Z.AI", "tier": "free",
+        "base_url": "https://api.z.ai/api/paas/v4",
+        "signup": "https://z.ai/manage-apikey/apikey-list",
+        "free_note": "Gratis $0 · GLM 4.7 Flash, 4.5 Flash y 4.6V Flash gratis sin tarjeta según la página de precios.",
+    },
+    {
+        "id": "kilo", "name": "Kilo Gateway", "tier": "free",
+        "base_url": "https://api.kilo.ai/api/gateway",
+        "signup": "https://kilo.ai",
+        "free_note": "Gratis $0 · Modelos :free y -free con 200 req/hora por IP según la lista verificada.",
+    },
+    {
+        "id": "kado", "name": "Kado", "tier": "free",
+        "base_url": "https://api.kado.so/v1",
+        "signup": "https://kado.so/sign-up",
+        "free_note": "Gratis $0 · Sin tarjeta, permanente según docs oficiales. Requiere safety_identifier por request; avisos de partners pueden aparecer en consultas comerciales.",
+    },
     # Verificar saldo / Opcional
     {
         "id": "mistral", "name": "Mistral", "tier": "verify",
@@ -165,9 +191,31 @@ PRESETS = [
         "signup": "https://console.mistral.ai/api-keys",
         "free_note": "Verificar saldo · Tier Experiment: comprueba si tu cuenta requiere crédito previo.",
         "starter_models": [
+            {"id": "ministral-8b-latest", "name": "Ministral 8B", "context": None, "pricing": "verify"},
+            {"id": "ministral-14b-latest", "name": "Ministral 14B", "context": None, "pricing": "verify"},
+            {"id": "mistral-small-latest", "name": "Mistral Small", "context": None, "pricing": "verify"},
+            {"id": "mistral-medium-latest", "name": "Mistral Medium", "context": None, "pricing": "verify"},
             {"id": "codestral-latest", "name": "Codestral Latest", "context": 262144, "pricing": "verify"},
-            {"id": "devstral-small-latest", "name": "Devstral Small", "context": 131072, "pricing": "verify"},
+            {"id": "magistral-small-latest", "name": "Magistral Small", "context": None, "pricing": "verify"},
         ],
+    },
+    {
+        "id": "requesty", "name": "Requesty", "tier": "verify",
+        "base_url": "https://router.requesty.ai/v1",
+        "signup": "https://app.requesty.ai/api-keys",
+        "free_note": "Verificar · 200 req/día en modelos gratis según la lista; confirma precio 0 en /models antes de usar.",
+    },
+    {
+        "id": "sensenova", "name": "SenseNova", "tier": "verify",
+        "base_url": "https://token.sensenova.ai/v1",
+        "signup": "https://token.sensenova.ai",
+        "free_note": "Verificar · Cuota por puntos sin monto público. El modelo siempre razona: usa max_tokens grande (2000 o más).",
+    },
+    {
+        "id": "sea-lion", "name": "SEA-LION", "tier": "verify",
+        "base_url": "https://api.sea-lion.ai/v1",
+        "signup": "https://playground.sea-lion.ai/key-manager",
+        "free_note": "Promo trial · Clave trial para prototipos, 10 req/min sin tope diario publicado.",
     },
     # Pago / Con saldo (opcionales para el equipo)
     {
@@ -233,11 +281,16 @@ PRESET_MAP = {p["id"]: p for p in PRESETS}
 def build_index(catalog):
     index, by_model = {}, {}
     for provider_id, provider in catalog.get("providers", {}).items():
+        provider_enabled = provider.get("enabled", True) is not False
         for model_id, meta in provider.get("models", {}).items():
             alias = f"{provider_id}/{model_id}"
             workflows = meta.get("workflows")
             if not isinstance(workflows, list) or not workflows:
                 workflows = detect.infer_workflows(model_id, meta.get("context"), True, provider_id)
+            if meta.get("pricing") == "retired":
+                continue
+            if not provider_enabled or meta.get("enabled", True) is False:
+                continue
             entry = {
                 "alias": alias,
                 "provider": provider_id,
@@ -248,6 +301,8 @@ def build_index(catalog):
                 "context": meta.get("context"),
                 "pricing": meta.get("pricing", "free"),
                 "workflows": workflows,
+                "reasoning": meta.get("reasoning"),
+                "capabilities": meta.get("capabilities"),
             }
             index[alias] = entry
             by_model.setdefault(model_id, []).append(entry)
@@ -408,13 +463,20 @@ class Handler(BaseHTTPRequestHandler):
                 workflows = meta.get("workflows")
                 if not isinstance(workflows, list) or not workflows:
                     workflows = detect.infer_workflows(model_id, meta.get("context"), True, provider_id)
+                caps = meta.get("capabilities") or {}
+                slug = routing.canonical_model_slug(model_id, provider_id)
                 models_out.append({
                     "alias": f"{provider_id}/{model_id}",
                     "modelId": model_id,
                     "name": meta.get("name", model_id),
                     "context": meta.get("context"),
                     "pricing": meta.get("pricing", "free"),
+                    "enabled": meta.get("enabled", True) is not False and provider.get("enabled", True) is not False,
                     "workflows": workflows,
+                    "reasoning": meta.get("reasoning"),
+                    "capabilities": caps or None,
+                    "profile": profiles.profile_for(slug, caps, meta.get("context")),
+                    "retired_reason": meta.get("retired_reason"),
                     "health": health.state_for(provider_id, model_id),
                     "verified": not str(meta.get("name", "")).startswith("[VERIFICAR]"),
                 })
@@ -451,9 +513,14 @@ class Handler(BaseHTTPRequestHandler):
             )
             primary = candidates[0] if candidates else None
             primary_health = health.state_for(primary["provider"], primary["model_id"]) if primary else None
+            families = {}
+            for c in candidates:
+                slug = routing.canonical_model_slug(c["model_id"], c["provider"])
+                families[slug] = families.get(slug, 0) + 1
             virtual_routes.append({
                 **route,
                 "ready_count": len(candidates),
+                "model_count": len(families),
                 "primary_target": primary["alias"] if primary else None,
                 "primary_provider": primary["provider_name"] if primary else None,
                 "primary_health": primary_health,
@@ -465,17 +532,37 @@ class Handler(BaseHTTPRequestHandler):
                         "provider_name": c["provider_name"],
                         "pricing": c.get("pricing", "free"),
                         "context": c.get("context"),
+                        "model_id": c["model_id"],
+                        "canonical": routing.canonical_model_slug(c["model_id"], c["provider"]),
+                        "workflow_quality": routing.quality_for(
+                            routing.canonical_model_slug(c["model_id"], c["provider"]),
+                            route.get("workflow"),
+                        ),
                         "health": health.state_for(c["provider"], c["model_id"]),
                     }
-                    for c in candidates[:6]
+                    for c in candidates[:8]
                 ],
             })
 
+        retired_models = []
+        for provider_id, provider in CATALOG.get("providers", {}).items():
+            for model_id, meta in (provider.get("models") or {}).items():
+                if meta.get("pricing") == "retired":
+                    retired_models.append({
+                        "alias": f"{provider_id}/{model_id}",
+                        "provider": provider_id,
+                        "name": meta.get("name", model_id),
+                        "reason": meta.get("retired_reason") or "pasó a pago o desapareció del catálogo gratis",
+                        "retired_at": meta.get("retired_at"),
+                    })
         state = {
             "providers": providers,
             "virtual_routes": virtual_routes,
             "workflow_guide": routing.WORKFLOW_GUIDE,
+            "recommendations": profiles.RECOMMENDATIONS,
+            "retired_models": retired_models,
             "recent_routes": health.recent_routes(),
+            "usage_stats": health.usage_stats(),
             "discovery_sources": control.DISCOVERY_SOURCES,
             "news_categories": discover_radar.NEWS_CATEGORIES,
             "settings": {"allow_paid_fallback": allow_paid},
@@ -483,6 +570,7 @@ class Handler(BaseHTTPRequestHandler):
             "port": self.server.server_port,
             "storage_backend": keychain.backend_name(),
             "agents": control.agents_state(),
+            "assistant": {"model": "nvidia/nemotron-3-ultra-550b-a55b", "provider": "nvidia"},
         }
         _STATE_CACHE[0] = _STATE_CACHE[1]
         _STATE_CACHE[1] = (time.monotonic(), state)
@@ -519,15 +607,28 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, {"error": "Sesión local requerida"})
             available = [{**p, "has_logo": bool(logos.provider_logo(p["id"]))} for p in PRESETS]
             return self._send(200, {"providers": available})
-        if self.path == "/api/discover":
+        if self.path == "/api/catalog/sync" or self.path.startswith("/api/catalog/sync?"):
             if not self._session_ok():
                 return self._send(403, {"error": "Sesión local requerida"})
-            return self._send(200, control.discover_free(CATALOG, self._key_list))
+            try:
+                return self._send(200, _run_auto_sync_once() or {"ok": True})
+            except Exception:
+                return self._send(500, {"error": "No se pudo sincronizar el catálogo"})
+        if self.path == "/api/discover" or self.path.startswith("/api/discover?"):
+            if not self._session_ok():
+                return self._send(403, {"error": "Sesión local requerida"})
+            force = "refresh=1" in self.path
+            return self._send(200, control.discover_free(CATALOG, self._key_list, force=force))
         if self.path == "/api/news" or self.path.startswith("/api/news?"):
             if not self._session_ok():
                 return self._send(403, {"error": "Sesión local requerida"})
             force = "refresh=1" in self.path
             return self._send(200, discover_radar.fetch_news(CATALOG, force=force))
+        if self.path == "/api/novedades" or self.path.startswith("/api/novedades?"):
+            if not self._session_ok():
+                return self._send(403, {"error": "Sesión local requerida"})
+            force = "refresh=1" in self.path
+            return self._send(200, build_novedades(force=force))
         if self.path == "/api/hardware":
             if not self._session_ok():
                 return self._send(403, {"error": "Sesión local requerida"})
@@ -598,7 +699,9 @@ class Handler(BaseHTTPRequestHandler):
                 {"id": r["alias"], "object": "model", "owned_by": "selva", "name": r["name"]}
                 for r in routing.VIRTUAL_ROUTES
             ] + [
-                {"id": entry["alias"], "object": "model", "owned_by": entry["provider"], "name": entry["name"]}
+                {"id": entry["alias"], "object": "model", "owned_by": entry["provider"], "name": entry["name"],
+                 **({"context_length": entry["context"]} if entry.get("context") else {}),
+                 **({"reasoning": entry["reasoning"], "reasoningEfforts": entry["reasoning"].get("efforts", {})} if entry.get("reasoning") else {})}
                 for entry in INDEX.values()
             ]
             return self._send(200, {"object": "list", "data": data})
@@ -714,8 +817,14 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 return self._send(400, {"error": str(error)})
             added = 0
+            updated = 0
+            for item in result.get("updates", []):
+                meta = provider["models"].get(item["id"])
+                if meta is not None and meta.get("reasoning") != item["reasoning"]:
+                    meta["reasoning"] = item["reasoning"]
+                    updated += 1
             pool_to_add = result.get("paid") if is_paid_prov and not result.get("free") else result.get("free")
-            for item in (pool_to_add or [])[:12]:
+            for item in ([] if payload.get("metadata_only") else (pool_to_add or [])[:12]):
                 mid = item["id"]
                 if mid not in provider["models"]:
                     provider["models"][mid] = {
@@ -723,14 +832,16 @@ class Handler(BaseHTTPRequestHandler):
                         "context": item.get("context"),
                         "pricing": item.get("pricing") or ("paid" if is_paid_prov else "free"),
                         "workflows": item.get("workflows") or ["vibecoding"],
+                        **({"reasoning": item["reasoning"]} if item.get("reasoning") else {}),
                     }
                     added += 1
-            if added:
+            if added or updated:
                 control.save_catalog(CATALOG)
                 reload_catalog()
             return self._send(200, {
                 "ok": True,
                 "added": added,
+                "updated": updated,
                 "available_free": len(result.get("free") or []),
                 "total": result.get("total", 0),
             })
@@ -817,8 +928,70 @@ class Handler(BaseHTTPRequestHandler):
                 vram_gb = float(raw_vram)
             return self._send(200, hardware.analyze_machine(ram_gb=ram_gb, unified_memory=unified, vram_gb=vram_gb))
 
+        if self.path == "/api/assistant/ask":
+            question = str(payload.get("question") or "").strip()
+            if not question or len(question) > 2000:
+                return self._send(400, {"error": "Pregunta inválida"})
+            entry = None
+            for candidate in INDEX.values():
+                if candidate.get("provider") == "nvidia" and "nemotron-3-ultra" in str(candidate.get("model_id", "")).lower():
+                    entry = candidate
+                    break
+            if not entry:
+                return self._send(503, {"error": "Modelo IA interno no disponible (configura tu clave de NVIDIA)"})
+            keys = _model_key_lookup("nvidia")
+            if not keys:
+                return self._send(503, {"error": "Configura tu clave gratuita de NVIDIA para el asistente"})
+            enabled_free = [
+                e["alias"] for e in INDEX.values()
+                if e.get("pricing") == "free"
+            ][:40]
+            context = (
+                "Contexto Selva API (solo estos alias gratis estan activos): "
+                + ", ".join(enabled_free)
+                + ". Responde en espanol, breve y claro: que conviene encender/apagar, "
+                "que modelo usar por tarea y que novedades vigilar."
+            )
+            body = {
+                "model": entry["model_id"],
+                "messages": [
+                    {"role": "system", "content": context},
+                    {"role": "user", "content": question},
+                ],
+                "max_tokens": 900,
+                "temperature": 0.2,
+            }
+            provider_url = entry["base_url"].rstrip("/")
+            request = Request(
+                provider_url + "/chat/completions",
+                data=json.dumps(body).encode(),
+                headers={
+                    "Authorization": "Bearer " + keys[0],
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+            )
+            try:
+                with urlopen(request, timeout=90) as response:
+                    data = json.loads(response.read(1_000_000))
+            except Exception:
+                return self._send(502, {"error": "El modelo IA interno no respondio"})
+            choices = data.get("choices") or []
+            answer = (((choices[0].get("message") or {}).get("content") or "").strip() if choices else "")
+            if not answer:
+                return self._send(502, {"error": "Respuesta vacia del asistente"})
+            return self._send(200, {"ok": True, "model": entry["alias"], "answer": answer})
+
+        if self.path == "/api/assistant/insights":
+            try:
+                summary = _run_auto_sync_once() or {}
+            except Exception:
+                summary = {}
+            notes = summary.get("ai_notes") or []
+            return self._send(200, {"ok": True, "summary": summary, "ai_notes": notes})
+
         if self.path == "/api/discover":
-            return self._send(200, control.discover_free(CATALOG, self._key_list))
+            return self._send(200, control.discover_free(CATALOG, self._key_list, force=bool(payload.get("refresh"))))
 
         if self.path == "/api/news":
             return self._send(200, discover_radar.fetch_news(CATALOG, force=bool(payload.get("refresh"))))
@@ -876,6 +1049,45 @@ class Handler(BaseHTTPRequestHandler):
             control.save_catalog(CATALOG)
             reload_catalog()
             return self._send(200, {"ok": True})
+
+        if self.path == "/api/models/toggle":
+            provider_id = payload.get("provider")
+            model_id = payload.get("id")
+            enabled = payload.get("enabled")
+            provider = CATALOG["providers"].get(provider_id) if isinstance(provider_id, str) else None
+            if not provider or not isinstance(model_id, str) or model_id not in provider.get("models", {}):
+                return self._send(400, {"error": "Modelo desconocido"})
+            if not isinstance(enabled, bool):
+                return self._send(400, {"error": "Valor inválido para enabled"})
+            provider["models"][model_id]["enabled"] = enabled
+            control.save_catalog(CATALOG)
+            reload_catalog()
+            _STATE_CACHE[1] = None
+            try:
+                import connect_agents
+                connect_agents.connect_all()
+            except Exception:
+                pass
+            return self._send(200, {"ok": True, "provider": provider_id, "id": model_id, "enabled": enabled})
+
+        if self.path == "/api/providers/toggle":
+            provider_id = payload.get("provider")
+            enabled = payload.get("enabled")
+            provider = CATALOG["providers"].get(provider_id) if isinstance(provider_id, str) else None
+            if not provider:
+                return self._send(400, {"error": "Proveedor desconocido"})
+            if not isinstance(enabled, bool):
+                return self._send(400, {"error": "Valor inválido para enabled"})
+            provider["enabled"] = enabled
+            control.save_catalog(CATALOG)
+            reload_catalog()
+            _STATE_CACHE[1] = None
+            try:
+                import connect_agents
+                connect_agents.connect_all()
+            except Exception:
+                pass
+            return self._send(200, {"ok": True, "provider": provider_id, "enabled": enabled})
 
         if self.path == "/api/models/delete":
             provider_id = payload.get("provider")
@@ -938,6 +1150,7 @@ class Handler(BaseHTTPRequestHandler):
         last_raw = json.dumps({"error": {"message": "Provider key missing", "type": "provider_key_missing",
                                          "code": "provider_key_missing"}}).encode()
         attempt = 0
+        tried = []
 
         for candidate in candidates:
             keys = self._key_list(candidate["provider"])
@@ -951,8 +1164,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": {"message": str(error), "type": "invalid_request_error"}})
 
             streaming = body.get("stream") is True
+            if candidate["provider"] in SAFETY_IDENTIFIER_PROVIDERS and not body.get("safety_identifier"):
+                # Stable non-PII id required by the provider; derived from the gateway, never rotated.
+                body = dict(body)
+                body["safety_identifier"] = SAFETY_IDENTIFIER
             for key in keys:
                 attempt += 1
+                tried.append(candidate["alias"])
                 started = time.monotonic()
                 request = Request(
                     candidate["base_url"] + "/chat/completions",
@@ -969,11 +1187,18 @@ class Handler(BaseHTTPRequestHandler):
                         ms = int((time.monotonic() - started) * 1000)
                         health.record_runtime_result(candidate["provider"], candidate["model_id"], response.status, ms)
                         health.record_route_event(requested_model, candidate["alias"], ms, attempt, True)
+                        health.record_usage(
+                            candidate["provider"], candidate["model_id"],
+                            routing.canonical_model_slug(candidate["model_id"], candidate["provider"]),
+                            ms, True,
+                        )
                         if streaming:
                             self.send_response(response.status)
                             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                             self.send_header("Cache-Control", "no-store")
                             self.send_header("X-Selva-Route", candidate["alias"])
+                            self.send_header("X-Selva-Model", routing.canonical_model_slug(candidate["model_id"], candidate["provider"]))
+                            self.send_header("X-Selva-Tried", ",".join(tried))
                             self.end_headers()
                             if is_anthropic:
                                 for frame in routing.iter_openai_sse_to_anthropic_sse(response, requested_model):
@@ -988,30 +1213,45 @@ class Handler(BaseHTTPRequestHandler):
                                     self.wfile.flush()
                             return
                         raw = response.read(8_000_000)
+                        headers_out = {
+                            "X-Selva-Route": candidate["alias"],
+                            "X-Selva-Model": routing.canonical_model_slug(candidate["model_id"], candidate["provider"]),
+                            "X-Selva-Tried": ",".join(tried),
+                        }
                         if is_anthropic:
                             oa_json = json.loads(raw)
                             anth_json = routing.openai_to_anthropic(oa_json, requested_model)
-                            return self._send(200, anth_json, extra_headers={"X-Selva-Route": candidate["alias"]})
-                        return self._send(response.status, raw, extra_headers={"X-Selva-Route": candidate["alias"]})
+                            return self._send(200, anth_json, extra_headers=headers_out)
+                        return self._send(response.status, raw, extra_headers=headers_out)
                 except HTTPError as error:
                     ms = int((time.monotonic() - started) * 1000)
                     raw = error.read(65536)
                     health.record_runtime_result(candidate["provider"], candidate["model_id"], error.code, ms)
+                    health.record_usage(
+                        candidate["provider"], candidate["model_id"],
+                        routing.canonical_model_slug(candidate["model_id"], candidate["provider"]),
+                        ms, False,
+                    )
                     last_status = error.code
                     last_raw = raw
                     if error.code in (401, 402, 429, 500, 502, 503, 504):
                         continue
                     health.record_route_event(requested_model, candidate["alias"], ms, attempt, False)
-                    return self._send(error.code, raw)
+                    return self._send(error.code, raw, extra_headers={"X-Selva-Tried": ",".join(tried + [candidate["alias"]])})
                 except (URLError, TimeoutError, OSError):
                     ms = int((time.monotonic() - started) * 1000)
                     health.record_runtime_result(candidate["provider"], candidate["model_id"], 0, ms)
+                    health.record_usage(
+                        candidate["provider"], candidate["model_id"],
+                        routing.canonical_model_slug(candidate["model_id"], candidate["provider"]),
+                        ms, False,
+                    )
                     last_status = 502
                     last_raw = json.dumps({"error": {"message": "Upstream failed", "type": "upstream_error"}}).encode()
                     continue
 
         health.record_route_event(requested_model, candidates[0]["alias"], 0, attempt, False)
-        return self._send(last_status, last_raw)
+        return self._send(last_status, last_raw, extra_headers={"X-Selva-Tried": ",".join(tried)})
 
     def _chat(self, payload):
         requested = str(payload.get("model") or "")
@@ -1032,6 +1272,186 @@ class Handler(BaseHTTPRequestHandler):
         )
 
 
+def build_novedades(force: bool = False) -> dict:
+    """Actionable Novedades: tracker candidates, sync changes, research findings.
+
+    Read-only for the catalog: nothing here mutates state. Tracker
+    verification (no-key ladder) only runs on explicit refresh.
+    """
+    sync_state = {}
+    try:
+        sync_state = json.loads(auto_sync.STATE_PATH.read_text())
+    except (OSError, ValueError):
+        pass
+    last_audit = None
+    try:
+        lines = auto_sync.AUDIT_PATH.read_text().strip().splitlines()
+        if lines:
+            last_audit = json.loads(lines[-1])
+    except (OSError, ValueError):
+        pass
+    findings = {"items": [], "updated_at": None}
+    try:
+        raw = json.loads((Path(__file__).resolve().parent / "radar-findings.json").read_text())
+        if isinstance(raw, dict):
+            findings = raw
+    except (OSError, ValueError):
+        pass
+    try:
+        tracker_data = trackers.collect(CATALOG, verify=bool(force), force=bool(force))
+    except Exception:
+        tracker_data = {"candidates": [], "sources": [], "generated_at": None}
+    return {
+        "sync": {
+            "last_run_at": sync_state.get("last_run_at"),
+            "run_status": sync_state.get("run_status"),
+            "providers": sync_state.get("providers") or {},
+        },
+        "audit": {k: last_audit.get(k) for k in ("ran_at", "run_status", "errors")} if last_audit else None,
+        "probes": (last_audit or {}).get("probes") or [],
+        "trackers": {
+            "generated_at": tracker_data.get("generated_at"),
+            "sources": tracker_data.get("sources") or [],
+            "candidates": (tracker_data.get("candidates") or [])[:40],
+        },
+        "findings": findings,
+    }
+
+
+def _model_key_lookup(provider_id: str) -> list[str]:
+    keys = keychain.get_keys(provider_id)
+    if keys:
+        return keys
+    single = keychain.get(provider_id)
+    return [single] if single else []
+
+
+def _classify_changes_with_ai(summary: dict) -> list:
+    """Ask Nemotron Ultra (via the normal gateway path) to prioritize new free models.
+
+    Uses the already-running local gateway logic through routing/health helpers:
+    the request goes to the provider base_url stored in the catalog INDEX
+    (validated upstream by detect.validate_provider_url), never to a URL
+    built from user input here. On any failure returns [] and the
+    deterministic reconciliation stands alone.
+    """
+    retired = [
+        f"{pid}/{mid}"
+        for pid, res in (summary.get("providers") or {}).items()
+        for mid in res.get("retired", [])
+    ]
+    added = [
+        f"{pid}/{mid}"
+        for pid, res in (summary.get("providers") or {}).items()
+        for mid in res.get("added", [])
+    ]
+    if not retired and not added:
+        return []
+    entry = INDEX.get("nvidia/nvidia/nemotron-3-ultra-550b-a55b") or INDEX.get("nvidia/nemotron-3-ultra-550b-a55b")
+    if not entry:
+        # Fallback: any nvidia nemotron ultra entry by model id.
+        for candidate in INDEX.values():
+            if candidate.get("provider") == "nvidia" and "nemotron-3-ultra" in str(candidate.get("model_id", "")).lower():
+                entry = candidate
+                break
+    if not entry:
+        return []
+    keys = _model_key_lookup("nvidia")
+    if not keys:
+        return []
+    prompt = (
+        "Cambios en catalogos gratis de LLM. "
+        f"Retirados: {retired}. Nuevos gratis: {added}. "
+        "Responde SOLO JSON con recomendaciones de prioridad por ruta."
+    )
+    body = {
+        "model": entry["model_id"],
+        "messages": [
+            {"role": "system", "content": "Clasifica cambios de catalogo. Responde SOLO JSON."},
+            {"role": "user", "content": prompt},
+        ],
+        "max_tokens": 512,
+        "temperature": 0,
+    }
+    request = Request(
+        entry["base_url"].rstrip("/") + "/chat/completions",
+        data=json.dumps(body).encode(),
+        headers={
+            "Authorization": "Bearer " + keys[0],
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urlopen(request, timeout=60) as response:
+            data = json.loads(response.read(1_000_000))
+    except Exception:
+        return []
+    choices = data.get("choices") or []
+    if not choices:
+        return []
+    content = ((choices[0].get("message") or {}).get("content") or "").strip()
+    return [content[:2000]] if content else []
+
+
+def _run_auto_sync_once() -> dict | None:
+    """Reconcile the free catalog against live provider prices.
+
+    Retires free-to-paid drift (e.g. a model that stopped being :free),
+    adds newly free models, persists, rebuilds INDEX, and re-points the
+    installed agents (ZCode, KiloCode, OpenCode, DeepSeek Harness, ...)
+    so every agent sees the same up-to-date catalog. The AI note is
+    best-effort only.
+    """
+    global CATALOG, INDEX, BY_MODEL
+    summary = auto_sync.reconcile_all(CATALOG, _model_key_lookup)
+    changed = any(
+        res.get("added") or res.get("retired")
+        for res in (summary.get("providers") or {}).values()
+    )
+    if not changed:
+        return summary
+    try:
+        notes = _classify_changes_with_ai(summary)
+        if notes:
+            summary["ai_notes"] = notes
+    except Exception:
+        pass
+    control.save_catalog(CATALOG)
+    reload_catalog()
+    _STATE_CACHE[0] = None
+    _STATE_CACHE[1] = None
+    try:
+        import connect_agents
+        connect_agents.connect_all()
+    except Exception:
+        pass
+    return summary
+
+
+def _auto_sync_due(interval_seconds: int) -> bool:
+    try:
+        state = json.loads(auto_sync.STATE_PATH.read_text())
+        last = str(state.get("last_run_at") or "")
+        last_ts = time.mktime(time.strptime(last, "%Y-%m-%dT%H:%M:%SZ"))
+        return (time.time() - last_ts) >= interval_seconds
+    except Exception:
+        return True
+
+
+def _start_auto_sync_background(interval_seconds: int = 4 * 3600) -> None:
+    def loop() -> None:
+        while True:
+            try:
+                if _auto_sync_due(interval_seconds):
+                    _run_auto_sync_once()
+            except Exception:
+                pass
+            time.sleep(interval_seconds)
+
+    threading.Thread(target=loop, daemon=True, name="selva-auto-sync").start()
+
+
 def make_server(port=PORT):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.sessions = []
@@ -1046,6 +1466,7 @@ def main():
     args, _ = parser.parse_known_args()
     server = make_server(args.port)
     health.start_background_check(CATALOG, keychain.get)
+    _start_auto_sync_background()
     print(f"Selva API: http://127.0.0.1:{server.server_port}", flush=True)
     try:
         server.serve_forever()

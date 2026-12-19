@@ -90,22 +90,8 @@ DISCOVERABLE_PROVIDERS = [
         ],
     },
     {
-        "id": "github",
-        "name": "GitHub Models",
-        "base_url": "https://models.inference.ai.azure.com",
-        "signup": "https://github.com/settings/tokens",
-        "tier": "free",
-        "quota_summary": "Cuota diaria gratis con cuenta GitHub",
-        "quota_summary_en": "Free daily quota with a GitHub account",
-        "free_note": "Usa tu token personal de GitHub para probar GPT-4o, DeepSeek R1 y Llama sin costo.",
-        "free_note_en": "Use your GitHub personal token to try GPT-4o, DeepSeek R1, and Llama at no cost.",
-        "models": [
-            {"id": "DeepSeek-R1", "name": "DeepSeek R1 (GitHub)", "context": 128000, "pricing": "free", "workflows": ["reasoning"], "use_case": "Razonamiento paso a paso con cuota diaria de GitHub."},
-            {"id": "gpt-4o", "name": "GPT-4o (GitHub Free)", "context": 128000, "pricing": "free", "workflows": ["agentic", "vibecoding", "multimodal"], "use_case": "Tool calling preciso y lectura multimodal sin saldo."},
-            {"id": "Llama-3.3-70B-Instruct", "name": "Llama 3.3 70B (GitHub)", "context": 128000, "pricing": "free", "workflows": ["vibecoding"], "use_case": "Generación diaria de código con tu cuenta GitHub."},
-        ],
-    },
-    {
+        # GitHub Models retired 2026-07-30 upstream; removed from suggestions.
+
         "id": "cohere",
         "name": "Cohere",
         "base_url": "https://api.cohere.ai/compatibility/v1",

@@ -69,7 +69,7 @@ def classify(item, provider_id=""):
         return "GRATIS"
     if provider_id in ("opencode", "fortytwo", "openrouter"):
         return "PAGO"
-    if provider_id in ("cheaperinference", "runcomputer", "groq", "gemini", "nvidia", "cloudflare", "cerebras", "sambanova", "github", "cohere", "huggingface", "ollama"):
+    if provider_id in ("cheaperinference", "runcomputer", "groq", "gemini", "nvidia", "cloudflare", "cerebras", "sambanova", "cohere", "huggingface", "ollama", "zai", "kilo", "kado"):
         return "GRATIS"
     if provider_id in ("openai", "anthropic", "deepseek", "moonshot", "zhipu", "together", "fireworks"):
         return "PAGO"
@@ -86,6 +86,51 @@ def context_of(item):
         if isinstance(value, int) and value > 0:
             return value
     return None
+
+
+def capabilities_of(item):
+    """Real capabilities reported by the provider /models payload.
+
+    Never invents: tools/reasoning only when the provider lists them,
+    modalities only when architecture declares them. Returns a small
+    dict safe to persist in the catalog.
+    """
+    params = item.get("supported_parameters")
+    params = params if isinstance(params, list) else []
+    arch = item.get("architecture") or {}
+    modalities = arch.get("input_modalities") if isinstance(arch, dict) else None
+    if not isinstance(modalities, list):
+        modalities = []
+    modalities = [str(m).lower() for m in modalities if isinstance(m, str)][:6]
+    top = item.get("top_provider") or {}
+    caps = {
+        "tools": "tools" in params,
+        "reasoning": bool(
+            "reasoning" in params or "include_reasoning" in params or "reasoning_effort" in params
+        ),
+        "streaming": True,
+        "modalities": modalities,
+        "output_limit": top.get("max_completion_tokens") if isinstance(top, dict) else None,
+    }
+    return caps
+
+
+def reasoning_metadata(item):
+    """Preserve explicit provider metadata; never invent supported effort levels."""
+    parameters = item.get("supported_parameters")
+    parameters = parameters if isinstance(parameters, list) else []
+    raw = item.get("reasoning_efforts", item.get("reasoningEfforts"))
+    levels = {}
+    allowed = {"minimal", "low", "medium", "high", "xhigh", "max"}
+    if isinstance(raw, dict):
+        for key, value in raw.items():
+            if key in allowed and isinstance(value, str) and value:
+                levels[key] = value
+    elif isinstance(raw, list):
+        levels = {value: value for value in raw if isinstance(value, str) and value in allowed}
+    reasoning = item.get("reasoning")
+    supported = bool(levels or "reasoning" in parameters or "reasoning_effort" in parameters or reasoning is True)
+    return {"supported": supported, "efforts": levels} if supported else None
 
 
 def infer_workflows(model_id: str, context: int | None = None, supports_tools: bool = True, provider_id: str = "") -> list[str]:
@@ -138,37 +183,55 @@ def discover(base_url, token=None, existing=None, provider_id="", include_paid=F
         rows = data.get("result") if isinstance(data, dict) else None
     if not isinstance(rows, list):
         raise ValueError("Catálogo no reconocido")
-    models, seen = [], set()
+    models, seen, updates = [], set(), []
     for item in rows:
         if not isinstance(item, dict):
             continue
-        model_id = item.get("id") or item.get("name")
-        if not isinstance(model_id, str) or not model_id or model_id in seen:
+        try:
+            model_id = item.get("id") or item.get("name")
+            if not isinstance(model_id, str) or not model_id or model_id in seen:
+                continue
+            if any(word in model_id.lower() for word in (
+                "embed", "whisper", "tts", "transcribe", "rerank", "moderation",
+                "flux", "stable-diffusion", "lucid-origin",
+                # No-chat specials: embeddings, audio, vision-embed, safety, PII,
+                # 3D and document extraction never serve agent chat routes.
+                "riva", "nvclip", "nemoguard", "retriever", "arctic-embed",
+                "gliner", "video-detector", "safety-guard", "topic-control",
+                "ising", "kumo", "trellis", "-parse", "ocr", "nv-embed",
+            )):
+                continue
+            seen.add(model_id)
+            normalized = model_id.replace("models/", "", 1) if model_id.startswith("models/") else model_id
+            metadata = reasoning_metadata(item)
+            if normalized.lower() in known:
+                if metadata:
+                    updates.append({"id": normalized, "reasoning": metadata})
+                continue
+            status = classify(item, provider_id=provider_id)
+            if status == "PAGO" and not include_paid:
+                continue
+            ctx = context_of(item)
+            supports_tools = "tools" in (item.get("supported_parameters") or [])
+            pricing_val = "free" if status == "GRATIS" else ("paid" if status == "PAGO" else "verify")
+            models.append({
+                "id": normalized,
+                "name": (item.get("name") or normalized).replace(" (free)", ""),
+                "context": ctx,
+                "status": status,
+                "pricing": pricing_val,
+                "workflows": infer_workflows(normalized, ctx, supports_tools, provider_id),
+                "capabilities": capabilities_of(item),
+                **({"reasoning": metadata} if metadata else {}),
+            })
+        except (KeyError, AttributeError, TypeError, ValueError):
+            # Malformed rows from heterogeneous provider payloads are skipped,
+            # never fatal: one weird vendor must not break the whole catalog.
             continue
-        if any(word in model_id.lower() for word in ("embed", "whisper", "tts", "transcribe", "rerank", "moderation", "flux", "stable-diffusion", "lucid-origin")):
-            continue
-        seen.add(model_id)
-        normalized = model_id.replace("models/", "", 1) if model_id.startswith("models/") else model_id
-        if normalized.lower() in known:
-            continue
-        status = classify(item, provider_id=provider_id)
-        if status == "PAGO" and not include_paid:
-            continue
-        ctx = context_of(item)
-        supports_tools = "tools" in (item.get("supported_parameters") or [])
-        pricing_val = "free" if status == "GRATIS" else ("paid" if status == "PAGO" else "verify")
-        models.append({
-            "id": normalized,
-            "name": (item.get("name") or normalized).replace(" (free)", ""),
-            "context": ctx,
-            "status": status,
-            "pricing": pricing_val,
-            "workflows": infer_workflows(normalized, ctx, supports_tools, provider_id),
-        })
     free = [m for m in models if m["status"] == "GRATIS"]
     verify = [m for m in models if m["status"] == "VERIFICAR"]
     paid = [m for m in models if m["status"] == "PAGO"]
     free.sort(key=lambda m: (-(m["context"] or 0), m["id"]))
     verify.sort(key=lambda m: (-(m["context"] or 0), m["id"]))
     paid.sort(key=lambda m: (-(m["context"] or 0), m["id"]))
-    return {"free": free, "verify": verify, "paid": paid, "total": len(rows)}
+    return {"free": free, "verify": verify, "paid": paid, "updates": updates, "total": len(rows)}

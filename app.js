@@ -30,6 +30,9 @@ const state = {
   newsData: null,
   newsCategory: "all",
   newsCategories: [],
+  novedadesLoaded: false,
+  novedadesLoading: false,
+  novedadesData: null,
   hardwareLoaded: false,
   hardwareLoading: false,
   hardwareData: null,
@@ -646,6 +649,9 @@ function switchView(viewId) {
   if (viewId === "news") {
     if (!state.newsLoaded && !state.newsLoading) {
       loadNews(false);
+    }
+    if (!state.novedadesLoaded && !state.novedadesLoading) {
+      loadNovedades(false);
     }
   }
   if (viewId === "hardware" && !state.hardwareLoaded && !state.hardwareLoading) {
@@ -2673,6 +2679,143 @@ $("#run-discover").addEventListener("click", () => {
 });
 
 $("#refresh-news").addEventListener("click", () => loadNews(true));
+
+function novStatusClass(status) {
+  if (status === "catalogo publico") return "free";
+  if (status === "en el catalogo") return "added";
+  return "verify";
+}
+
+function novEsc(str) {
+  return el("span", "", String(str == null ? "" : str));
+}
+
+function renderNovedades() {
+  const data = state.novedadesData;
+  const syncWrap = $("#novedades-sync");
+  const provWrap = $("#novedades-providers");
+  const findWrap = $("#novedades-findings");
+  if (!syncWrap || !provWrap || !findWrap) return;
+  syncWrap.replaceChildren();
+  provWrap.replaceChildren();
+  findWrap.replaceChildren();
+  if (!data) {
+    syncWrap.append(el("p", "empty-box", "Pulsa «Actualizar detección» para sondear trackers y catálogos."));
+    return;
+  }
+
+  const sync = data.sync || {};
+  const audit = data.audit || {};
+  const statusLabel = sync.run_status || audit.run_status || "sin datos";
+  const statusClass = statusLabel === "ok" ? "free" : (statusLabel === "partial" ? "verify" : "verify");
+  const syncLine = el("div", "disc-prov-card nov-sync-card");
+  const syncHead = el("div", "disc-prov-head");
+  const syncText = el("div");
+  syncText.append(
+    el("strong", "", `Sincronización automática: ${statusLabel}`),
+    el("span", "disc-prov-kicker " + statusClass, sync.last_run_at || audit.ran_at || "nunca corrido"),
+  );
+  syncHead.append(syncText);
+  syncLine.append(syncHead);
+  const providers = sync.providers || {};
+  const changed = Object.entries(providers).filter(([, r]) => (r.added || []).length || (r.retired || []).length);
+  if (changed.length) {
+    const rows = el("ul", "nov-list");
+    for (const [pid, r] of changed.slice(0, 8)) {
+      rows.append(el("li", "", `${pid}: +${(r.added || []).length} nuevos, -${(r.retired || []).length} retirados`));
+    }
+    syncLine.append(rows);
+  }
+  const probes = data.probes || [];
+  if (probes.length) {
+    const probeRows = el("ul", "nov-list");
+    for (const p of probes.slice(0, 6)) {
+      probeRows.append(el("li", "", `sonda ${p.model}: ${p.verdict}${p.error ? " (" + p.error + ")" : ""}`));
+    }
+    syncLine.append(probeRows);
+  }
+  syncWrap.append(syncLine);
+
+  const candidates = (data.trackers && data.trackers.candidates) || [];
+  if (!candidates.length) {
+    provWrap.append(el("p", "empty-box", "Sin candidatos de trackers todavía."));
+  } else {
+    for (const cand of candidates.slice(0, 24)) {
+      const card = el("article", "disc-prov-card");
+      const head = el("div", "disc-prov-head");
+      const text = el("div");
+      text.append(el("strong", "", cand.name));
+      text.append(el("span", `disc-prov-kicker ${novStatusClass(cand.status)}`, cand.status || "revisar"));
+      if (cand.quota) text.append(el("span", "nov-note", cand.quota));
+      head.append(text);
+      card.append(head);
+      card.append(el("code", "nov-url", cand.base_url));
+      if (cand.notes) card.append(el("span", "nov-note", cand.notes));
+      const sources = (cand.sources || []).join(", ");
+      if (sources) card.append(el("span", "nov-note", "Fuente: " + sources));
+      provWrap.append(card);
+    }
+  }
+
+  const findings = (data.findings && data.findings.items) || [];
+  if (!findings.length) {
+    findWrap.append(el("p", "empty-box", "Sin hallazgos del barrido semanal todavía."));
+  } else {
+    for (const f of findings.slice(0, 24)) {
+      const card = el("article", "disc-prov-card");
+      const head = el("div", "disc-prov-head");
+      const text = el("div");
+      text.append(el("strong", "", f.name || f.id || "hallazgo"));
+      const tagClass = f.status === "GRATIS" ? "free" : "verify";
+      text.append(el("span", `disc-prov-kicker ${tagClass}`, f.status || "VERIFICAR"));
+      head.append(text);
+      card.append(head);
+      if (f.base_url) card.append(el("code", "nov-url", f.base_url));
+      if (f.summary) card.append(el("span", "nov-note", f.summary));
+      if (f.warning) card.append(el("span", "nov-note nov-warning", "Advertencia: " + f.warning));
+      if ((f.evidence || []).length) {
+        const links = el("div", "nov-links");
+        for (const url of f.evidence.slice(0, 3)) {
+          const a = el("a", "nov-link", "evidencia");
+          a.href = url;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          links.append(a);
+        }
+        card.append(links);
+      }
+      findWrap.append(card);
+    }
+  }
+}
+
+async function loadNovedades(force = false) {
+  const btn = $("#refresh-novedades");
+  state.novedadesLoading = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Detectando…";
+  }
+  try {
+    const response = await fetch(force ? "/api/novedades?refresh=1" : "/api/novedades", { headers: { Accept: "application/json" } });
+    if (response.ok) {
+      state.novedadesData = await response.json();
+      state.novedadesLoaded = true;
+      if (force) toast("Detección actualizada");
+    }
+  } catch {
+    /* keep existing state */
+  } finally {
+    state.novedadesLoading = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Actualizar detección";
+    }
+    renderNovedades();
+  }
+}
+
+$("#refresh-novedades").addEventListener("click", () => loadNovedades(true));
 
 for (const btn of document.querySelectorAll(".disc-filter-btn")) {
   btn.addEventListener("click", () => {

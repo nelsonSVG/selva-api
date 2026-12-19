@@ -13,43 +13,104 @@
           "name": "DeepSeek V4.1 Flash Free",
           "context": 163840,
           "pricing": "free",
-          "workflows": ["agentic", "vibecoding", "fast"]
+          "workflows": [
+            "agentic",
+            "vibecoding",
+            "fast"
+          ]
         },
         "mimo-v2.6-flash-free": {
           "name": "MiMo V2.6 Flash Free",
           "context": 262144,
           "pricing": "free",
-          "workflows": ["vibecoding", "fast", "long_context"]
+          "workflows": [
+            "vibecoding",
+            "fast",
+            "long_context"
+          ]
         },
         "subq-savant-1.4-free": {
           "name": "SubQ Savant 1.4 Free",
           "context": 1000000,
           "pricing": "free",
-          "workflows": ["reasoning", "long_context", "agentic"]
+          "workflows": [
+            "reasoning",
+            "long_context",
+            "agentic"
+          ]
         },
         "nemotron-3.5-super-vl-free": {
           "name": "Nemotron 3.5 Super VL Free",
           "context": 131072,
           "pricing": "free",
-          "workflows": ["agentic", "reasoning", "multimodal"]
+          "workflows": [
+            "agentic",
+            "reasoning",
+            "multimodal"
+          ]
         },
         "nemotron-3.5-lightning-free": {
           "name": "Nemotron 3.5 Lightning Free",
           "context": 131072,
           "pricing": "free",
-          "workflows": ["fast", "vibecoding"]
+          "workflows": [
+            "fast",
+            "vibecoding"
+          ]
         },
         "muse-ember-1.1-free": {
           "name": "Muse Ember 1.1 Free",
           "context": 131072,
           "pricing": "free",
-          "workflows": ["vibecoding"]
+          "workflows": [
+            "vibecoding"
+          ]
         },
         "flint-v1.1-free": {
           "name": "Flint V1.1 Free",
           "context": 131072,
           "pricing": "free",
-          "workflows": ["agentic", "vibecoding"]
+          "workflows": [
+            "agentic",
+            "vibecoding"
+          ]
+        },
+        "big-pickle": {
+          "name": "Big Pickle",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "vibecoding"
+          ]
+        },
+        "tidepool-alpha-free": {
+          "name": "Tidepool Alpha",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "vibecoding"
+          ]
+        },
+        "iceman-free": {
+          "name": "Iceman",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "vibecoding"
+          ]
+        },
+        "hy4-flash-free": {
+          "name": "HY4 Flash",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "vibecoding",
+            "fast"
+          ]
         }
       }
     },
@@ -62,25 +123,104 @@
           "name": "Nemotron 3 Ultra 550B",
           "context": 262144,
           "pricing": "free",
-          "workflows": ["agentic", "reasoning", "long_context"]
+          "workflows": [
+            "agentic",
+            "reasoning",
+            "long_context"
+          ]
         },
         "nvidia/nemotron-3.5-super-vl:free": {
           "name": "Nemotron 3.5 Super VL",
           "context": 131072,
           "pricing": "free",
-          "workflows": ["agentic", "multimodal", "reasoning"]
+          "workflows": [
+            "agentic",
+            "multimodal",
+            "reasoning"
+          ]
         },
         "meta/muse-ember-1.1:free": {
           "name": "Muse Ember 1.1",
           "context": 131072,
           "pricing": "free",
-          "workflows": ["vibecoding"]
+          "workflows": [
+            "vibecoding"
+          ]
         },
         "recursive/flint-v1.1:free": {
           "name": "Flint V1.1",
           "context": 131072,
           "pricing": "free",
-          "workflows": ["agentic", "vibecoding"]
+          "workflows": [
+            "agentic",
+            "vibecoding"
+          ]
+        },
+        "openrouter/free": {
+          "name": "[GRATIS] OpenRouter Free Router | OpenRouter",
+          "context": null,
+          "pricing": "free",
+          "workflows": [
+            "agentic",
+            "vibecoding",
+            "fast"
+          ]
+        },
+        "liquid/lfm-3-1.7b:free": {
+          "name": "[GRATIS] LFM 3 1.7B | OpenRouter | 32K",
+          "context": 32768,
+          "pricing": "free",
+          "workflows": [
+            "fast",
+            "vibecoding"
+          ]
+        },
+        "z-ai/glm-5.3:free": {
+          "name": "[GRATIS] GLM 5.3 | OpenRouter",
+          "context": null,
+          "pricing": "free",
+          "workflows": [
+            "agentic",
+            "reasoning",
+            "vibecoding"
+          ]
+        },
+        "~z-ai/glm-latest:free": {
+          "name": "[GRATIS] GLM Latest | OpenRouter",
+          "context": null,
+          "pricing": "free",
+          "workflows": [
+            "agentic",
+            "reasoning",
+            "vibecoding"
+          ]
+        },
+        "~recursive/flint-latest:free": {
+          "name": "[GRATIS] Flint Latest | OpenRouter | 262K",
+          "context": 262144,
+          "pricing": "free",
+          "workflows": [
+            "agentic",
+            "vibecoding"
+          ]
+        },
+        "cohere/north-mini-code:free": {
+          "name": "North Mini Code",
+          "context": 256000,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "vibecoding"
+          ]
+        },
+        "xingchen-agi/xing4.0-29b-a4b:free": {
+          "name": "Xing 4.0 29B A4B",
+          "context": 262144,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "vibecoding"
+          ]
         }
       }
     },
@@ -93,19 +233,30 @@
           "name": "Qwen3 32B",
           "context": 131072,
           "pricing": "free",
-          "workflows": ["agentic", "reasoning", "fast"]
+          "workflows": [
+            "agentic",
+            "reasoning",
+            "fast"
+          ]
         },
         "llama-3.3-70b-versatile": {
           "name": "Llama 3.3 70B Versatile",
           "context": 131072,
           "pricing": "free",
-          "workflows": ["fast", "vibecoding"]
+          "workflows": [
+            "fast",
+            "vibecoding"
+          ]
         },
         "moonshotai/kimi-k2-instruct": {
           "name": "Kimi K2 Instruct",
           "context": 131072,
           "pricing": "free",
-          "workflows": ["agentic", "vibecoding", "fast"]
+          "workflows": [
+            "agentic",
+            "vibecoding",
+            "fast"
+          ]
         }
       }
     },
@@ -118,13 +269,23 @@
           "name": "Gemini 2.5 Flash",
           "context": 1048576,
           "pricing": "free",
-          "workflows": ["vibecoding", "long_context", "multimodal", "fast"]
+          "workflows": [
+            "vibecoding",
+            "long_context",
+            "multimodal",
+            "fast"
+          ]
         },
         "gemini-2.5-pro": {
           "name": "Gemini 2.5 Pro",
           "context": 1048576,
           "pricing": "free",
-          "workflows": ["agentic", "reasoning", "long_context", "multimodal"]
+          "workflows": [
+            "agentic",
+            "reasoning",
+            "long_context",
+            "multimodal"
+          ]
         }
       }
     },
@@ -137,19 +298,28 @@
           "name": "DeepSeek V4.1 Flash",
           "context": 163840,
           "pricing": "free",
-          "workflows": ["agentic", "vibecoding", "fast"]
+          "workflows": [
+            "agentic",
+            "vibecoding",
+            "fast"
+          ]
         },
         "nemotron-3.5": {
           "name": "Nemotron 3.5",
           "context": 131072,
           "pricing": "free",
-          "workflows": ["reasoning", "agentic"]
+          "workflows": [
+            "reasoning",
+            "agentic"
+          ]
         },
         "muse-ember-1.1": {
           "name": "Muse Ember 1.1",
           "context": 131072,
           "pricing": "free",
-          "workflows": ["vibecoding"]
+          "workflows": [
+            "vibecoding"
+          ]
         }
       }
     },
@@ -162,13 +332,19 @@
           "name": "DeepSeek V4.1 Flash",
           "context": 163840,
           "pricing": "free",
-          "workflows": ["agentic", "vibecoding"]
+          "workflows": [
+            "agentic",
+            "vibecoding"
+          ]
         },
         "subq-savant-1.4": {
           "name": "SubQ Savant 1.4",
           "context": 4000000,
           "pricing": "free",
-          "workflows": ["long_context", "reasoning"]
+          "workflows": [
+            "long_context",
+            "reasoning"
+          ]
         }
       }
     },
@@ -181,19 +357,57 @@
           "name": "Llama 3.3 70B FP8 Fast",
           "context": 131072,
           "pricing": "free",
-          "workflows": ["fast", "vibecoding"]
+          "workflows": [
+            "fast",
+            "vibecoding"
+          ]
         },
         "@cf/qwen/qwen2.5-coder-32b-instruct": {
           "name": "Qwen 2.5 Coder 32B",
           "context": 32768,
           "pricing": "free",
-          "workflows": ["agentic", "vibecoding"]
+          "workflows": [
+            "agentic",
+            "vibecoding"
+          ]
         },
         "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b": {
           "name": "DeepSeek R1 Distill 32B",
           "context": 81920,
           "pricing": "free",
-          "workflows": ["reasoning"]
+          "workflows": [
+            "reasoning"
+          ]
+        },
+        "@cf/openai/gpt-oss-120b": {
+          "name": "[GRATIS] GPT OSS 120B | Cloudflare | 131K",
+          "context": 131072,
+          "pricing": "free",
+          "workflows": [
+            "agentic",
+            "reasoning",
+            "fast"
+          ]
+        },
+        "@cf/zai-org/glm-4.7-flash": {
+          "name": "[GRATIS] GLM 4.7 Flash | Cloudflare",
+          "context": null,
+          "pricing": "free",
+          "workflows": [
+            "agentic",
+            "vibecoding",
+            "fast"
+          ]
+        },
+        "@cf/qwen/qwen3-30b-a3b-fp8": {
+          "name": "[GRATIS] Qwen3 30B FP8 | Cloudflare",
+          "context": null,
+          "pricing": "free",
+          "workflows": [
+            "agentic",
+            "fast",
+            "vibecoding"
+          ]
         }
       }
     },
@@ -206,13 +420,19 @@
           "name": "Qwen 3.8 27B Swarm",
           "context": 131072,
           "pricing": "free",
-          "workflows": ["reasoning", "agentic"]
+          "workflows": [
+            "reasoning",
+            "agentic"
+          ]
         },
         "deepseek-v4.1-flash:free": {
           "name": "DeepSeek V4.1 Flash Swarm",
           "context": 163840,
           "pricing": "free",
-          "workflows": ["reasoning", "vibecoding"]
+          "workflows": [
+            "reasoning",
+            "vibecoding"
+          ]
         }
       }
     },
@@ -225,13 +445,19 @@
           "name": "Qwen3 Coder 480B Router",
           "context": 262144,
           "pricing": "free",
-          "workflows": ["agentic", "vibecoding", "long_context"]
+          "workflows": [
+            "agentic",
+            "vibecoding",
+            "long_context"
+          ]
         },
         "deepseek-ai/DeepSeek-R1:fastest": {
           "name": "DeepSeek R1 Router",
           "context": 128000,
           "pricing": "free",
-          "workflows": ["reasoning"]
+          "workflows": [
+            "reasoning"
+          ]
         }
       }
     },
@@ -244,19 +470,425 @@
           "name": "Qwen3 Coder 480B",
           "context": 262144,
           "pricing": "free",
-          "workflows": ["agentic", "vibecoding", "long_context"]
+          "workflows": [
+            "agentic",
+            "vibecoding",
+            "long_context"
+          ]
         },
         "deepseek-ai/deepseek-r1": {
           "name": "DeepSeek R1",
           "context": 128000,
           "pricing": "free",
-          "workflows": ["reasoning"]
+          "workflows": [
+            "reasoning"
+          ]
         },
         "nvidia/llama-3.1-nemotron-70b-instruct": {
           "name": "Nemotron 70B Instruct",
           "context": 131072,
           "pricing": "free",
-          "workflows": ["agentic", "reasoning"]
+          "workflows": [
+            "agentic",
+            "reasoning"
+          ]
+        },
+        "openai/gpt-oss-20b": {
+          "name": "[GRATIS] GPT OSS 20B | NVIDIA | 131K",
+          "context": 131072,
+          "pricing": "free",
+          "workflows": [
+            "agentic",
+            "fast",
+            "vibecoding"
+          ]
+        },
+        "deepseek-ai/deepseek-v4.1-flash": {
+          "name": "[GRATIS] DeepSeek V4.1 Flash | NVIDIA | 163K",
+          "context": 163840,
+          "pricing": "free",
+          "workflows": [
+            "agentic",
+            "vibecoding",
+            "fast"
+          ]
+        }
+      }
+    },
+    "zai": {
+      "name": "Z.AI",
+      "base_url": "https://api.z.ai/api/paas/v4",
+      "tier": "free",
+      "models": {
+        "glm-4.7-flash": {
+          "name": "[GRATIS] GLM 4.7 Flash | Z.AI",
+          "context": null,
+          "pricing": "free",
+          "workflows": [
+            "agentic",
+            "vibecoding",
+            "fast"
+          ]
+        },
+        "glm-4.5-flash": {
+          "name": "[GRATIS] GLM 4.5 Flash | Z.AI",
+          "context": null,
+          "pricing": "free",
+          "workflows": [
+            "agentic",
+            "vibecoding",
+            "fast"
+          ]
+        },
+        "glm-4.6v-flash": {
+          "name": "[GRATIS] GLM 4.6V Flash | Z.AI",
+          "context": null,
+          "pricing": "free",
+          "workflows": [
+            "visual",
+            "agentic",
+            "vibecoding"
+          ]
+        }
+      }
+    },
+    "sambanova": {
+      "name": "SambaNova",
+      "base_url": "https://api.sambanova.ai/v1",
+      "tier": "free",
+      "models": {
+        "gpt-oss-120b": {
+          "name": "[GRATIS] GPT OSS 120B | SambaNova | 131K",
+          "context": 131072,
+          "pricing": "free",
+          "workflows": [
+            "agentic",
+            "reasoning",
+            "fast"
+          ]
+        },
+        "gemma-4-31B-it": {
+          "name": "[GRATIS] Gemma 4 31B IT | SambaNova | 262K",
+          "context": 262144,
+          "pricing": "free",
+          "workflows": [
+            "vibecoding",
+            "visual",
+            "long_context"
+          ]
+        }
+      }
+    },
+    "mistral": {
+      "name": "Mistral",
+      "base_url": "https://api.mistral.ai/v1",
+      "tier": "verify",
+      "models": {
+        "ministral-8b-latest": {
+          "name": "[VERIFICAR] Ministral 8B | Mistral",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "vibecoding",
+            "fast"
+          ]
+        },
+        "ministral-14b-latest": {
+          "name": "[VERIFICAR] Ministral 14B | Mistral",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "vibecoding"
+          ]
+        },
+        "mistral-small-latest": {
+          "name": "[VERIFICAR] Mistral Small | Mistral",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "vibecoding",
+            "fast"
+          ]
+        },
+        "mistral-medium-latest": {
+          "name": "[VERIFICAR] Mistral Medium | Mistral",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "vibecoding",
+            "reasoning"
+          ]
+        },
+        "codestral-latest": {
+          "name": "[VERIFICAR] Codestral | Mistral | 262K",
+          "context": 262144,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "vibecoding"
+          ]
+        },
+        "magistral-small-latest": {
+          "name": "[VERIFICAR] Magistral Small | Mistral",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "reasoning",
+            "agentic"
+          ]
+        }
+      }
+    },
+    "requesty": {
+      "name": "Requesty",
+      "base_url": "https://router.requesty.ai/v1",
+      "tier": "verify",
+      "models": {
+        "google/gemma-4-31b-it": {
+          "name": "[GRATIS] Gemma 4 31B IT | Requesty | 262K",
+          "context": 262144,
+          "pricing": "free",
+          "workflows": [
+            "vibecoding",
+            "visual",
+            "long_context"
+          ]
+        },
+        "nvidia/nemotron-3-super-120b-a12b": {
+          "name": "[VERIFICAR] Nemotron 3 Super 120B | Requesty",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "reasoning"
+          ]
+        },
+        "nvidia/nemotron-3-ultra-550b-a55b": {
+          "name": "[VERIFICAR] Nemotron 3 Ultra 550B | Requesty | 1M",
+          "context": 1000000,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "reasoning",
+            "long_context"
+          ]
+        },
+        "nvidia/nemotron-3.5-lightning-30b-a3b": {
+          "name": "[VERIFICAR] Nemotron 3.5 Lightning 30B | Requesty | 1M",
+          "context": 1000000,
+          "pricing": "verify",
+          "workflows": [
+            "fast",
+            "agentic",
+            "long_context"
+          ]
+        },
+        "mistral/leanstral-1-5": {
+          "name": "[VERIFICAR] Leanstral 1.5 | Requesty",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "vibecoding"
+          ]
+        },
+        "poolside/laguna-m.1": {
+          "name": "[VERIFICAR] Laguna M.1 | Requesty",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "vibecoding"
+          ]
+        },
+        "novita/ling-3.1-flash": {
+          "name": "[VERIFICAR] Ling 3.1 Flash | Requesty",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "fast",
+            "agentic"
+          ]
+        }
+      }
+    },
+    "kilo": {
+      "name": "Kilo Gateway",
+      "base_url": "https://api.kilo.ai/api/gateway",
+      "tier": "free",
+      "models": {
+        "kilo-auto/free": {
+          "name": "[GRATIS] Kilo Auto Free | Kilo Gateway",
+          "context": null,
+          "pricing": "free",
+          "workflows": [
+            "agentic",
+            "vibecoding",
+            "fast"
+          ]
+        },
+        "nvidia/nemotron-3.5-super-vl:free": {
+          "name": "[GRATIS] Nemotron 3.5 Super VL | Kilo Gateway | 1M",
+          "context": 1000000,
+          "pricing": "free",
+          "workflows": [
+            "visual",
+            "agentic",
+            "long_context"
+          ]
+        },
+        "inclusionai/ling-3.1-flash-1019-free": {
+          "name": "[GRATIS] Ling 3.1 Flash Free | Kilo Gateway",
+          "context": null,
+          "pricing": "free",
+          "workflows": [
+            "fast",
+            "agentic"
+          ]
+        }
+      }
+    },
+    "cohere": {
+      "name": "Cohere",
+      "base_url": "https://api.cohere.ai/compatibility/v1",
+      "tier": "free",
+      "models": {
+        "command-a-03-2025": {
+          "name": "[PROMO] Command A Trial | Cohere | 256K",
+          "context": 256000,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "vibecoding",
+            "long_context"
+          ]
+        },
+        "command-r-plus": {
+          "name": "[VERIFICAR] Command R Plus | Cohere",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "vibecoding"
+          ]
+        },
+        "c4ai-aya-expanse-32b": {
+          "name": "[VERIFICAR] Aya Expanse 32B | Cohere",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "vibecoding",
+            "fast"
+          ]
+        }
+      }
+    },
+    "sensenova": {
+      "name": "SenseNova",
+      "base_url": "https://token.sensenova.ai/v1",
+      "tier": "verify",
+      "models": {
+        "sensenova-6.8-flash-lite": {
+          "name": "[VERIFICAR] SenseNova 6.8 Flash Lite",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "vibecoding",
+            "fast"
+          ]
+        },
+        "sensenova-u1-fast": {
+          "name": "[VERIFICAR] SenseNova U1 Fast",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "fast",
+            "vibecoding"
+          ]
+        },
+        "sensenova-u1.5-lite": {
+          "name": "[VERIFICAR] SenseNova U1.5 Lite",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "fast",
+            "vibecoding"
+          ]
+        }
+      }
+    },
+    "sea-lion": {
+      "name": "SEA-LION",
+      "base_url": "https://api.sea-lion.ai/v1",
+      "tier": "verify",
+      "models": {
+        "aisingapore/Qwen-SEA-LION-v4.5-27B-IT": {
+          "name": "[PROMO] Qwen SEA-LION 27B Trial",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "vibecoding",
+            "reasoning"
+          ]
+        },
+        "aisingapore/Nemotron-SEA-LION-v4.8-120B-A12B": {
+          "name": "[PROMO] Nemotron SEA-LION 120B Trial",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "reasoning"
+          ]
+        },
+        "aisingapore/Gemma-SEA-LION-v4-27B-IT": {
+          "name": "[PROMO] Gemma SEA-LION 27B Trial",
+          "context": null,
+          "pricing": "verify",
+          "workflows": [
+            "vibecoding",
+            "visual"
+          ]
+        },
+        "aisingapore/Llama-SEA-LION-v3-70B-IT": {
+          "name": "[PROMO] Llama SEA-LION 70B Trial | 131K",
+          "context": 131072,
+          "pricing": "verify",
+          "workflows": [
+            "agentic",
+            "vibecoding",
+            "long_context"
+          ]
+        }
+      }
+    },
+    "kado": {
+      "name": "Kado",
+      "base_url": "https://api.kado.so/v1",
+      "tier": "free",
+      "models": {
+        "kado": {
+          "name": "Kado (DeepSeek V4.1 Flash 1017)",
+          "context": 131072,
+          "pricing": "free",
+          "workflows": [
+            "agentic",
+            "vibecoding"
+          ]
+        },
+        "kado-overflow": {
+          "name": "Kado Overflow (DeepSeek V4 Flash)",
+          "context": 131072,
+          "pricing": "free",
+          "workflows": [
+            "agentic",
+            "vibecoding"
+          ]
         }
       }
     }

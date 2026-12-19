@@ -14,6 +14,37 @@ STATE_PATH = ROOT / "health.json"
 _lock = threading.Lock()
 _cooldowns: dict[str, float] = {}
 _last_routes: dict[str, dict] = {}
+_usage_stats: dict[str, dict] = {}
+
+
+def record_usage(provider_id: str, model_id: str, canonical: str, ms: int, ok: bool):
+    """Accumulate per-model usage counters for the panel (success/error/latency).
+
+    Purely informational for now: it does not alter ranking. Once enough real
+    traffic accumulates, the panel can suggest "best models for your workflow".
+    """
+    key = canonical or model_id
+    with _lock:
+        stat = _usage_stats.setdefault(key, {
+            "canonical": key, "ok": 0, "errors": 0, "total_ms": 0, "last_at": "",
+        })
+        if ok:
+            stat["ok"] += 1
+            stat["total_ms"] += max(0, int(ms))
+        else:
+            stat["errors"] += 1
+        stat["last_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def usage_stats() -> list[dict]:
+    with _lock:
+        rows = []
+        for stat in _usage_stats.values():
+            ok = stat["ok"]
+            avg = int(stat["total_ms"] / ok) if ok else None
+            rows.append({**stat, "avg_ms": avg, "score": ok - stat["errors"]})
+    rows.sort(key=lambda r: (-r["ok"], r["errors"], r["canonical"]))
+    return rows
 
 
 def load_state():
