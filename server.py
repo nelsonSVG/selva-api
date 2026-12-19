@@ -3,6 +3,7 @@
 Stdlib only. Binds 127.0.0.1 by default.
 """
 import argparse
+import copy
 import hmac
 import hashlib
 import json
@@ -447,8 +448,12 @@ class Handler(BaseHTTPRequestHandler):
         if cached is not None and now - cached_at < STATE_TTL:
             return cached
         allow_paid = self._allow_paid_fallback()
+        # Snapshot from disk (atomic replace), never the live dict: the
+        # auto-sync thread and POST handlers may be mutating CATALOG
+        # while this iterates.
+        catalog_snapshot = control.load_catalog()
         providers = []
-        for provider_id, provider in CATALOG.get("providers", {}).items():
+        for provider_id, provider in catalog_snapshot.get("providers", {}).items():
             hints = keychain.key_hints(provider_id)
             if not hints:
                 fallback_secret = keychain.get(provider_id)
@@ -545,7 +550,7 @@ class Handler(BaseHTTPRequestHandler):
             })
 
         retired_models = []
-        for provider_id, provider in CATALOG.get("providers", {}).items():
+        for provider_id, provider in catalog_snapshot.get("providers", {}).items():
             for model_id, meta in (provider.get("models") or {}).items():
                 if meta.get("pricing") == "retired":
                     retired_models.append({
@@ -1404,7 +1409,12 @@ def _run_auto_sync_once() -> dict | None:
     best-effort only.
     """
     global CATALOG, INDEX, BY_MODEL
-    summary = auto_sync.reconcile_all(CATALOG, _model_key_lookup)
+    # Reconcile on a deep copy: mutating the live CATALOG while request
+    # threads iterate it threw "dictionary changed size during iteration"
+    # (seen on /api/state). The reconciled copy goes to disk first, then
+    # globals rebind via reload_catalog in one consistent step.
+    work = copy.deepcopy(CATALOG)
+    summary = auto_sync.reconcile_all(work, _model_key_lookup)
     changed = any(
         res.get("added") or res.get("retired")
         for res in (summary.get("providers") or {}).values()
@@ -1417,7 +1427,7 @@ def _run_auto_sync_once() -> dict | None:
             summary["ai_notes"] = notes
     except Exception:
         pass
-    control.save_catalog(CATALOG)
+    control.save_catalog(work)
     reload_catalog()
     _STATE_CACHE[0] = None
     _STATE_CACHE[1] = None
