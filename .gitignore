@@ -20,9 +20,12 @@ secrets.json
 # Local installs and builds
 dist/
 build/
+.build/
 *.zip
 .DS_Store
 auto-sync-state.json
 auto-sync-audit.jsonl
 trackers-cache.json
 backups/
+openrouter-health.json
+openrouter-health.tmp

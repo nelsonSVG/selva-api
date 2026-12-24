@@ -20,7 +20,10 @@ key_lookup (keychain) inside this process and are never printed, logged,
 or placed in argv.
 """
 import json
+import re
 import time
+from concurrent.futures import ThreadPoolExecutor
+from urllib.request import urlopen
 from pathlib import Path
 
 import detect
@@ -28,6 +31,78 @@ import probe_models
 
 ROOT = Path(__file__).resolve().parent
 STATE_PATH = ROOT / "auto-sync-state.json"
+ENDPOINT_PATH = ROOT / "openrouter-health.json"
+
+
+def endpoint_info(data):
+    rows = data.get("endpoints") or []
+    if not rows:
+        return None
+    live = [r for r in rows if (r.get("uptime_last_5m") or 0) > 0]
+    if not live:
+        if all(r.get("uptime_last_5m") == 0 and r.get("uptime_last_30m") == 0 for r in rows):
+            return {"down": True}
+        return None
+    info = {"down": False}
+    caps = {}
+    modes = detect.capabilities_of(data)["modalities"]
+    if modes:
+        caps["modalities"] = modes
+    if all(isinstance(r.get("supported_parameters"), list) for r in live):
+        caps.update(tools=all("tools" in r["supported_parameters"] for r in live), tools_declared=True)
+    for field, dest, key in (("context_length", info, "context"), ("max_completion_tokens", caps, "output_limit")):
+        values = [r.get(field) for r in live]
+        if all(type(v) is int and v > 0 for v in values):
+            dest[key] = min(values)
+    info["capabilities"] = caps
+    return info
+
+
+def endpoint_snapshot():
+    try:
+        raw = json.loads(ENDPOINT_PATH.read_text())
+        return {k: v["info"] for k, v in raw.items() if time.time() - v["at"] < 3600}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}
+
+
+def effective_model(pid, mid, meta, snapshot):
+    info = snapshot.get(mid) if pid == "openrouter" else None
+    if not info:
+        return meta
+    if info["down"]:
+        return None
+    return {**meta, "context": info.get("context", meta.get("context")),
+            "capabilities": {**(meta.get("capabilities") or {}), **info["capabilities"]}}
+
+
+def refresh_endpoints(catalog):
+    provider = catalog.get("providers", {}).get("openrouter") or {}
+    if not provider.get("enabled", True):
+        return
+    ids = [mid for mid, m in provider.get("models", {}).items()
+           if m.get("enabled", True) and m.get("pricing") == "free"
+           and re.fullmatch(r"[\w~-]+/[\w.~-]+:free", mid, re.ASCII)]
+    def fetch(mid):
+        try:
+            with urlopen("https://openrouter.ai/api/v1/models/" + mid + "/endpoints", timeout=7) as response:
+                return endpoint_info(json.loads(response.read(2000000))["data"])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+    try:
+        previous = json.loads(ENDPOINT_PATH.read_text())
+    except (ValueError, OSError):
+        previous = {}
+    result = {}
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for mid, info in zip(ids, pool.map(fetch, ids)):
+            if info is not None:
+                result[mid] = {"at": time.time(), "info": info}
+            elif isinstance(previous, dict) and mid in previous:
+                result[mid] = previous[mid]
+    temp = ENDPOINT_PATH.with_suffix(".tmp")
+    temp.write_text(json.dumps(result))
+    temp.replace(ENDPOINT_PATH)
 AUDIT_PATH = ROOT / "auto-sync-audit.jsonl"
 
 # Providers whose /models is meaningful as a free-tier catalog.
@@ -60,6 +135,7 @@ PUBLIC_MODELS_PROVIDERS = {"openrouter", "opencode", "kilo"}
 LOCAL_RUNTIMES = {"ollama", "lmstudio"}
 
 PRICE_TAGS = {
+    "promo": "[PROMO]",
     "free": "[GRATIS]",
     "verify": "[VERIFICAR]",
     "credits": "[CRÉDITOS]",
@@ -91,6 +167,26 @@ def _audit(entry: dict) -> None:
             handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except OSError:
         pass
+
+
+def agent_label(meta, model_id, provider_name):
+    name = str(meta.get("name") or model_id).split("|", 1)[0].strip()
+    name = re.sub(r"^(?:\[[^]]+\]\s*)+", "", name) or model_id
+    tag = PRICE_TAGS.get(meta.get("pricing"), "[VERIFICAR]")
+    context = meta.get("context")
+    window = f"{context:,}".replace(",", ".") if type(context) is int and context > 0 else "sin confirmar"
+    caps = meta.get("capabilities") or {}
+    fields = [f"{tag} {name}", provider_name, "Ctx " + window]
+    if caps.get("output_limit"):
+        fields.append("Salida " + str(caps["output_limit"]))
+    for key, label in (("image", "IMG"), ("pdf", "PDF"), ("audio", "Audio"), ("video", "Video")):
+        if key in (caps.get("modalities") or []):
+            fields.append(label)
+    if caps.get("tools"):
+        fields.append("Tools")
+    elif caps.get("probed_at") or caps.get("tools_declared"):
+        fields.append("Sin tools")
+    return " | ".join(fields)
 
 
 def display_name(pricing, name, provider_name, context):
@@ -154,13 +250,13 @@ def probe_added_models(catalog, summary, key_lookup, cap_per_provider=6, total_c
                 entry["pricing"] = "free"
                 entry["enabled"] = True
                 entry["name"] = display_name("free", display, provider.get("name", pid), ctx)
-                entry["capabilities"] = {"tools": True, "streaming": True,
+                entry["capabilities"] = {**(entry.get("capabilities") or {}), "tools": True, "streaming": True,
                                          "probed_at": _utc_now()}
             elif verdict == "free_no_tools":
                 entry["pricing"] = "free"
                 entry["enabled"] = True
                 entry["name"] = display_name("free", display, provider.get("name", pid), ctx)
-                entry["capabilities"] = {"tools": False, "streaming": True,
+                entry["capabilities"] = {**(entry.get("capabilities") or {}), "tools": False, "streaming": True,
                                          "probed_at": _utc_now()}
             elif verdict == "dead":
                 entry["pricing"] = "retired"
@@ -221,11 +317,37 @@ def reconcile_provider(provider_id: str, provider: dict, key_lookup) -> dict:
     all_ids = free_ids | paid_ids | verify_ids
 
     catalog_models = provider.setdefault("models", {})
+    for group in ("free", "verify", "paid"):
+        for item in probe.get(group, []):
+            meta = catalog_models.get(item["id"])
+            if not meta:
+                continue
+            old = meta.get("capabilities") or {}
+            fresh = item.get("capabilities") or {}
+            merged = {**old, **fresh}
+            for field in ("modalities", "output_limit"):
+                if not fresh.get(field) and old.get(field):
+                    merged[field] = old[field]
+            if old.get("probed_at") and not fresh.get("tools_declared"):
+                merged["tools"] = old.get("tools")
+            if merged:
+                meta["capabilities"] = merged
+            if item.get("context"):
+                meta["context"] = item["context"]
+            if item.get("reasoning"):
+                meta["reasoning"] = item["reasoning"]
+            if group == "verify" and meta.get("pricing") == "free":
+                meta["pricing"] = "verify"
+                meta["price_pending"] = True
+                meta["name"] = re.sub(r"^\[GRATIS\]", "[VERIFICAR]", meta.get("name") or item["id"])
+            elif group == "free" and meta.pop("price_pending", False) and meta.get("pricing") == "verify":
+                meta["pricing"] = "free"
+                meta["name"] = re.sub(r"^\[VERIFICAR\]", "[GRATIS]", meta.get("name") or item["id"])
     display = provider.get("name") or provider_id.title()
     add_pricing = DEFAULT_ADD_PRICING.get(provider_id, "free")
     for model_id in existing:
         meta = catalog_models.get(model_id) or {}
-        if meta.get("pricing") != "free":
+        if meta.get("pricing") != "free" and not meta.get("price_pending"):
             result["kept"] += 1
             continue
         if model_id in paid_ids and allow_drift:
@@ -258,12 +380,6 @@ def reconcile_provider(provider_id: str, provider: dict, key_lookup) -> dict:
                 **({"reasoning": item["reasoning"]} if item.get("reasoning") else {}),
             }
             result["added"].append(mid)
-        elif item.get("capabilities"):
-            # Refresh capabilities on existing free models without
-            # touching the user's on/off switch or pricing state.
-            catalog_models[mid]["capabilities"] = item["capabilities"]
-            if item.get("context") and not catalog_models[mid].get("context"):
-                catalog_models[mid]["context"] = item["context"]
     return result
 
 

@@ -13,6 +13,14 @@ import secrets
 
 VIRTUAL_ROUTES = [
     {
+        "alias": "selva/auto-agentic-1m",
+        "name": "Agéntico 1M | Tools",
+        "workflow": "agentic",
+        "context": 1000000,
+        "description": "Solo modelos con herramientas declaradas y al menos 1.000.000 de tokens. Sin respaldo de ventana menor.",
+        "recommended_for": ["ZCode", "OpenCode", "KiloCode"],
+    },
+    {
         "alias": "selva/auto-agentic",
         "name": "Auto · Agéntico (OpenCode / Tool Calling)",
         "workflow": "agentic",
@@ -225,6 +233,67 @@ MODEL_QUALITY = {
         "agentic": 66, "vibecoding": 70, "reasoning": 66,
         "fast": 82, "long_context": 56, "visual": 54,
     },
+    # Variantes de proveedores del mismo modelo ya tunneado arriba.
+    "deepseek-v4.1-flash": {
+        "agentic": 90, "vibecoding": 84, "reasoning": 82,
+        "fast": 64, "long_context": 88, "visual": 70,
+    },
+    "z-ai/glm-5.3": {
+        "agentic": 78, "vibecoding": 76, "reasoning": 84,
+        "fast": 60, "long_context": 80, "visual": 68,
+    },
+    "~z-ai/glm-latest": {
+        "agentic": 76, "vibecoding": 74, "reasoning": 82,
+        "fast": 58, "long_context": 78, "visual": 66,
+    },
+    "nemotron-3.5-lightning": {
+        "agentic": 66, "vibecoding": 72, "reasoning": 64,
+        "fast": 80, "long_context": 78, "visual": 58,
+    },
+    "nemotron-3.5-lightning-free": {
+        "agentic": 64, "vibecoding": 70, "reasoning": 62,
+        "fast": 78, "long_context": 76, "visual": 56,
+    },
+    "nemotron-3.5-super-vl": {
+        "agentic": 70, "vibecoding": 68, "reasoning": 66,
+        "fast": 60, "long_context": 80, "visual": 88,
+    },
+    "glm-4.7-flash": {
+        "agentic": 62, "vibecoding": 70, "reasoning": 58,
+        "fast": 84, "long_context": 66, "visual": 60,
+    },
+    "glm-4.5-flash": {
+        "agentic": 58, "vibecoding": 66, "reasoning": 54,
+        "fast": 82, "long_context": 62, "visual": 56,
+    },
+    "mimo-v2.6-flash": {
+        "agentic": 66, "vibecoding": 72, "reasoning": 58,
+        "fast": 86, "long_context": 62, "visual": 56,
+    },
+    "@cf/openai/gpt-oss-120b": {
+        "agentic": 74, "vibecoding": 70, "reasoning": 76,
+        "fast": 90, "long_context": 58, "visual": 52,
+    },
+    "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b": {
+        "agentic": 58, "vibecoding": 54, "reasoning": 74,
+        "fast": 48, "long_context": 56, "visual": 40,
+    },
+    "@cf/qwen/qwen2.5-coder-32b-instruct": {
+        "agentic": 66, "vibecoding": 72, "reasoning": 58,
+        "fast": 74, "long_context": 56, "visual": 50,
+    },
+    "@cf/qwen/qwen3-30b-a3b-fp8": {
+        "agentic": 62, "vibecoding": 68, "reasoning": 60,
+        "fast": 78, "long_context": 58, "visual": 50,
+    },
+    "@cf/meta/llama-3.3-70b-instruct-fp8-fast": {
+        "agentic": 56, "vibecoding": 60, "reasoning": 52,
+        "fast": 80, "long_context": 60, "visual": 44,
+    },
+    "scaledown/toolcall": {
+        "agentic": 52, "vibecoding": 48, "reasoning": 50,
+        "fast": 66, "long_context": 50, "visual": 40,
+    },
     "gemma-4-31b-it": {
         "agentic": 60, "vibecoding": 80, "reasoning": 62,
         "fast": 58, "long_context": 66, "visual": 74,
@@ -285,8 +354,26 @@ def quality_for(canonical_slug: str, workflow: str | None) -> int:
     return DEFAULT_QUALITY
 
 
+def normalize_virtual(model_name: str) -> str:
+    """Accept both `selva/auto` and the short `auto` a namespaced client sends.
+
+    OpenCode and Kilo prepend their own provider id to every model, so a
+    model key of `selva/auto` would arrive as `selva/selva/auto`. The configs
+    now use the short key and the server accepts both.
+    """
+    if model_name in VIRTUAL_MAP:
+        return model_name
+    short = "selva/" + str(model_name or "").strip()
+    return short if short in VIRTUAL_MAP else model_name
+
+
 def is_virtual(model_name: str) -> bool:
-    return model_name in VIRTUAL_MAP
+    return normalize_virtual(model_name) in VIRTUAL_MAP
+
+
+def long_agent(entry):
+    return ((entry.get("context") or 0) >= 1000000
+            and (entry.get("capabilities") or {}).get("tools") is True)
 
 
 def rank_candidates(requested: str, index: dict, health_mod, key_lookup, allow_paid_fallback: bool = False):
@@ -298,24 +385,31 @@ def rank_candidates(requested: str, index: dict, health_mod, key_lookup, allow_p
     last. Free-tier cloud APIs always rank before local runtimes, verify, and
     paid models. Paid models are excluded unless allow_paid_fallback is True.
     """
-    spec = VIRTUAL_MAP.get(requested)
+    spec = VIRTUAL_MAP.get(normalize_virtual(requested))
     if not spec:
         return []
     target_wf = spec.get("workflow")
+    strict_long = spec["alias"] == "selva/auto-agentic-1m"
 
     pool = []
     for entry in index.values():
+        if strict_long and not long_agent(entry):
+            continue
         base_url = entry.get("base_url") or ""
         if "{ACCOUNT_ID}" in base_url or "{" in base_url:
             continue
         pricing = entry.get("pricing", "free")
-        if pricing == "paid" and not allow_paid_fallback:
+        if pricing != "free" and not allow_paid_fallback:
             continue
         keys = key_lookup(entry["provider"])
         if not keys:
             continue
+        # Una sonda que confirmo ausencia de herramientas saca al modelo de
+        # las rutas que las necesitan; vibecoding y rapido lo conservan.
+        if target_wf in ("agentic", "reasoning") and (entry.get("capabilities") or {}).get("tools") is False:
+            continue
         workflows = entry.get("workflows") or []
-        matches_wf = (target_wf is None) or (target_wf in workflows)
+        matches_wf = (target_wf is None) or (target_wf in workflows) or (target_wf == "agentic" and long_agent(entry))
         pool.append((matches_wf, entry))
 
     if any(m for m, _ in pool):
@@ -403,10 +497,14 @@ def rank_candidates(requested: str, index: dict, health_mod, key_lookup, allow_p
     for group in ordered_groups:
         def member_key(item):
             entry, m = item
+            tools = (entry.get("capabilities") or {}).get("tools")
             return (
                 m["health"],
                 m["agg"],
                 m["prov"],
+                # En agentic, tools confirmado gana a tools desconocido con
+                # la misma salud: un modelo sin herramientas rompe el turno.
+                0 if tools is True else (1 if tools is None else 2),
                 m["ms"],
                 -m["ctx"],
                 entry["alias"],

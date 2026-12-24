@@ -210,6 +210,29 @@ class ApiTests(unittest.TestCase):
         self.assertIn("selva/auto-agentic", ids)
         self.assertIn("stub/model", ids)
 
+    def test_chatgpt_panel_needs_session_and_csrf(self):
+        path = "/api/chatgpt/status"
+        self.assertEqual(self.request("POST",path,{})[0],403)
+        headers = self.session_headers()
+        self.assertEqual(self.request("POST",path,{})[0],403)
+        with patch.object(server.plan,"_load",return_value={}):
+            status,data,_,_ = self.request("POST",path,{},headers)
+        self.assertEqual(status,200)
+        self.assertFalse(json.loads(data)["connected"])
+
+    def test_chatgpt_completed_tool_and_no_fallback(self):
+        import io
+        body = {"model":"chatgpt/example","messages":[{"role":"user","content":"hi"}]}
+        event = {"type":"response.completed","response":{"output":[
+            {"type":"function_call","name":"read","arguments":"{}","call_id":"one"}]}}
+        with patch.object(server.plan,"infer",return_value=io.BytesIO(b"data: "+json.dumps(event).encode())):
+            status,data,_,route = self.request("POST","/v1/chat/completions",body,auth=True)
+        self.assertEqual((status,route),(200,"chatgpt/example"))
+        self.assertEqual(json.loads(data)["choices"][0]["message"]["tool_calls"][0]["id"],"one")
+        with patch.object(server.plan,"infer",side_effect=PermissionError()):
+            self.assertEqual(self.request("POST","/v1/chat/completions",body,auth=True)[0],401)
+        self.assertFalse(StubUpstream.calls)
+
     def test_models_expose_provider_reasoning_metadata(self):
         server.INDEX["stub/model"]["reasoning"] = {"supported": True, "efforts": {"low": "low", "high": "high"}}
         status, data, _, _ = self.request("GET", "/v1/models", auth=True)
@@ -230,6 +253,18 @@ class ApiTests(unittest.TestCase):
 
     def test_virtual_route_and_key_failover_on_429(self):
         StubUpstream.status_sequence = [429, 200]
+        status, _, _, route = self.request("POST", "/v1/chat/completions", {
+            "model": "selva/auto-agentic", "messages": [{"role": "user", "content": "hello"}],
+        }, auth=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(StubUpstream.calls), 2)
+        self.assertIn(route, ("stub/model", "backup/fallback-model"))
+
+    def test_virtual_route_survives_provider_404(self):
+        # Un proveedor puede devolver 404 para un modelo que en otra cuenta
+        # existe (slug sin acceso, function no encontrada). Ese 404 no puede
+        # cortar el failover: se prueba el siguiente candidato.
+        StubUpstream.status_sequence = [404, 200]
         status, _, _, route = self.request("POST", "/v1/chat/completions", {
             "model": "selva/auto-agentic", "messages": [{"role": "user", "content": "hello"}],
         }, auth=True)

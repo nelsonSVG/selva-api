@@ -228,6 +228,19 @@
             </div>
           </header>
 
+          <section class="plan-row" aria-labelledby="plan-title">
+            <div>
+              <strong id="plan-title">ChatGPT · Suscripción personal</strong>
+              <p class="block-sub">Solo los modelos que elijas con el prefijo chatgpt/ usan tu plan. No se usan en Auto ni se cambia a la API de pago.</p>
+              <p id="plan-status" role="status">Consultando conexión…</p>
+              <details id="plan-list" hidden><summary>Modelos de tu plan</summary><ul></ul></details>
+            </div>
+            <div class="plan-actions">
+              <button type="button" class="solid" id="plan-login">Continuar con ChatGPT</button>
+              <button type="button" class="ghost" id="plan-sync" hidden>Actualizar modelos</button>
+              <button type="button" class="ghost" id="plan-logout" hidden>Desconectar</button>
+            </div>
+          </section>
           <div class="providers-toolbar">
             <div class="toolbar-meta">
               <span class="count" id="provider-count">0 proveedores</span>

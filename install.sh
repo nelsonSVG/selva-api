@@ -2,7 +2,7 @@
 set -eu
 
 REPO_URL="${SELVA_REPO_URL:-https://github.com/svgvisual/selva-api.git}"
-INSTALL_DIR="${SELVA_INSTALL_DIR:-$HOME/.local/share/selva-api}"
+INSTALL_DIR="${SELVA_INSTALL_DIR:-$HOME/Library/Application Support/Selva API/selva-api}"
 BIN_DIR="$HOME/.local/bin"
 DATA_DIR="$HOME/.config/svgvisual/selva/data"
 PORT="${SELVA_PORT:-8768}"
@@ -17,9 +17,9 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 PY_BIN="$(command -v python3)"
-PY_OK="$("$PY_BIN" -c 'import sys; print(int(sys.version_info >= (3, 9)))')"
+PY_OK="$("$PY_BIN" -c 'import sys; print(int(sys.version_info >= (3, 10)))')"
 if [ "$PY_OK" != "1" ]; then
-  printf "Error: actualiza Python a 3.9 o superior.\n" >&2
+  printf "Error: actualiza Python a 3.10 o superior.\n" >&2
   exit 1
 fi
 
@@ -44,13 +44,14 @@ fi
 
 if [ "$SRC_DIR" != "$INSTALL_DIR" ]; then
   mkdir -p "$INSTALL_DIR"
-  for item in server.py control.py detect.py discover_radar.py auto_sync.py profiles.py hardware.py health.py keychain.py logos.py routing.py connect_agents.py refresh_reasoning.py panel.html app.js styles.css catalog.example.json README.md INSTALL-SELVA.md; do
+  for item in server.py control.py detect.py discover_radar.py auto_sync.py probe_models.py trackers.py profiles.py hardware.py health.py keychain.py logos.py routing.py connect_agents.py refresh_reasoning.py panel.html app.js styles.css catalog.example.json radar-findings.json README.md INSTALL-SELVA.md PRIVACY.md; do
     if [ -f "$SRC_DIR/$item" ]; then
       cp "$SRC_DIR/$item" "$INSTALL_DIR/$item"
     fi
   done
   rm -rf "$INSTALL_DIR/logos"
   cp -R "$SRC_DIR/logos" "$INSTALL_DIR/logos"
+  chmod 600 "$INSTALL_DIR/catalog.json" 2>/dev/null || true
 fi
 
 if [ ! -f "$INSTALL_DIR/catalog.json" ] && [ -f "$INSTALL_DIR/catalog.example.json" ]; then

@@ -1,3 +1,16 @@
+.plan-row {
+  display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between;
+  gap:16px; padding:18px 0; border-block:1px solid var(--line); margin-bottom:20px;
+}
+.plan-row > div:first-child { flex:1 1 320px; }
+.plan-row p { margin:6px 0; max-width:72ch; }
+#plan-status, #plan-list { font:13px/1.6 var(--sans); color:var(--muted); }
+#plan-list summary { color:var(--accent-strong); cursor:pointer; }
+.plan-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.plan-actions button { transition:opacity 160ms,background-color 160ms; }
+.plan-actions button:disabled { opacity:.55; cursor:progress; }
+.plan-row [hidden] { display:none; }
+
 :root {
   --night: #0a120e;
   --rail-bg: #0d1712;

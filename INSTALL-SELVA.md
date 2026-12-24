@@ -2,19 +2,35 @@
 
 Selva API es un gateway local: tus agentes (ZCode, KiloCode, OpenCode,
 DeepSeek Harness, Codex, Claude Code) hablan con
-`http://127.0.0.1:8768/v1` y Selva rota entre proveedores gratuitos,
+`http://127.0.0.1:8768/v1` y Selva API rota entre proveedores gratuitos,
 retirando solo los modelos que dejaron de ser gratis.
 
-## Requisitos
+## Instalación sin Terminal (recomendada)
 
-- macOS 12 o superior
-- Python 3.9 o superior (`python3 --version`)
-- Puerto `8768` libre
-- Tus propias API keys gratuitas (una por proveedor que quieras usar)
+1. Abre el instalador `Selva-API-2.0.dmg`.
+2. Arrastra **Selva API** a la carpeta **Applications**.
+3. Abre **Selva API** desde Applications (si macOS pide confirmación,
+   pulsa **Abrir** una vez).
+4. La app instala sola el servidor local, lo deja levantado en
+   `http://127.0.0.1:8768` y abre el panel. No hace falta escribir
+   comandos ni instalar Python: el instalador ya incluye el runtime.
 
-## Instalación
+El servicio se llama `com.svgvisual.selva-api` y se mantiene activo
+mientras el Mac esté encendido. En el menú **Selva API** hay una opción
+**Iniciar Selva API al iniciar sesión** (activada por defecto):
 
-Desde esta carpeta (la que contiene `server.py`):
+- Activada: el servicio arranca solo al iniciar sesión y sigue arriba.
+- Desactivada: el servicio arranca cuando abres la app y también sigue
+  arriba hasta cerrar sesión o reiniciar.
+
+Los archivos del servidor quedan en
+`~/Library/Application Support/Selva API/selva-api` y los datos locales
+en `~/.config/svgvisual/selva/data`. Tus claves se guardan en el Llavero
+de macOS.
+
+### Instalación por código (alternativa)
+
+Desde esta carpeta (la que contiene `server.py`), en Terminal:
 
 ```sh
 sh install.sh
@@ -26,9 +42,8 @@ Eso instala el servicio con arranque automático al iniciar sesión
 
 ## Primer arranque
 
-1. Abre el panel: `http://127.0.0.1:8768`
-   (o la app **Selva API**, que ahora espera al servidor con
-   reintentos en vez de fallar al instante).
+1. Abre el panel: `http://127.0.0.1:8768` (la app **Selva API** lo abre
+   y espera al servidor con reintentos).
 2. En **Proveedores**, pega **tus** API keys gratuitas. Se guardan
    cifradas en tu Llavero de macOS, nunca en el catálogo.
 3. Pulsa **Sincronizar catálogo** (o espera al ciclo automático de
@@ -54,8 +69,12 @@ sh uninstall.sh
 
 ## Problemas frecuentes
 
-- **“Selva API no respondió” en la app:** abre
-  `http://127.0.0.1:8768/health` en el navegador. Si no responde,
-  mira `~/.config/svgvisual/selva/data/selva-api.log`.
+- **“Selva API no respondió” en la app:** pulsa **Reintentar**. Si sigue
+  igual, mira el registro en
+  `~/.config/svgvisual/selva/data/selva-api.log`. La app nunca te deja
+  en una pantalla muerta sin botón.
 - **401 en un proveedor:** vuelve a pegar la key en el panel.
   Nunca la pegues en la terminal ni en comandos.
+- **No arranca al iniciar sesión:** abre la app y revisa que
+  **Iniciar Selva API al iniciar sesión** esté marcado en el menú
+  **Selva API**.

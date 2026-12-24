@@ -2,7 +2,7 @@
 set -eu
 
 LABEL="com.svgvisual.selva-api"
-INSTALL_DIR="${SELVA_INSTALL_DIR:-$HOME/.local/share/selva-api}"
+INSTALL_DIR="${SELVA_INSTALL_DIR:-$HOME/Library/Application Support/Selva API/selva-api}"
 BIN_PATH="$HOME/.local/bin/selva-api"
 OS_NAME="$(uname -s)"
 
@@ -18,5 +18,7 @@ fi
 
 rm -f "$BIN_PATH"
 rm -rf "$INSTALL_DIR"
+rm -f "$HOME/Library/Application Support/Selva API/com.svgvisual.selva-api.plist"
+rm -rf "$HOME/.local/share/selva-api"
 
 printf "Selva API Gateway desinstalado. Tus claves locales no fueron borradas.\n"

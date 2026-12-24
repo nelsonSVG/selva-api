@@ -1,6 +1,6 @@
 """Selva API: lightweight OpenAI & Anthropic-compatible gateway with smart failover.
 
-Stdlib only. Binds 127.0.0.1 by default.
+Local only. ChatGPT authorization uses the bundled JWT libraries.
 """
 import argparse
 import copy
@@ -22,6 +22,7 @@ from urllib.parse import unquote
 from urllib.request import Request, urlopen
 
 import auto_sync
+import chatgpt_plan as plan
 import control
 import detect
 import discover_radar
@@ -90,7 +91,7 @@ PRESETS = [
         "id": "runcomputer", "name": "RunComputer", "tier": "free",
         "base_url": "https://api.runcomputer.id/v1",
         "signup": "https://runcomputer.id",
-        "free_note": "Gratis $0 · runcomputer.id, DeepSeek V4.1 Flash y SubQ Savant hasta 4M.",
+        "free_note": "Catalogo mixto pago/promo. Los '-free' cuestan $0.0027-$0.0054 por 1M y requieren saldo: la cuenta responde 402 sin credito.",
     },
     {
         "id": "cloudflare", "name": "Cloudflare Workers AI", "tier": "free",
@@ -281,9 +282,13 @@ PRESET_MAP = {p["id"]: p for p in PRESETS}
 
 def build_index(catalog):
     index, by_model = {}, {}
+    snapshot = auto_sync.endpoint_snapshot()
     for provider_id, provider in catalog.get("providers", {}).items():
         provider_enabled = provider.get("enabled", True) is not False
         for model_id, meta in provider.get("models", {}).items():
+            meta = auto_sync.effective_model(provider_id, model_id, meta, snapshot)
+            if meta is None:
+                continue
             alias = f"{provider_id}/{model_id}"
             workflows = meta.get("workflows")
             if not isinstance(workflows, list) or not workflows:
@@ -300,7 +305,7 @@ def build_index(catalog):
                 "base_url": provider["base_url"].rstrip("/"),
                 "name": meta.get("name", model_id),
                 "context": meta.get("context"),
-                "pricing": meta.get("pricing", "free"),
+                "pricing": meta.get("pricing", "verify"),
                 "workflows": workflows,
                 "reasoning": meta.get("reasoning"),
                 "capabilities": meta.get("capabilities"),
@@ -319,9 +324,125 @@ def reload_catalog():
     INDEX, BY_MODEL = build_index(CATALOG)
 
 
+def _mark_retired(catalog, provider_id, model_id, reason):
+    """Mark one catalog model as retired. Pure: mutates the dict it receives.
+
+    Returns True only when the model existed and was still sellable, so a
+    repeated upstream 404 for the same model does not rewrite the file.
+    """
+    provider = (catalog.get("providers") or {}).get(provider_id)
+    if not isinstance(provider, dict):
+        return False
+    models = provider.get("models") or {}
+    meta = models.get(model_id)
+    if not isinstance(meta, dict) or meta.get("pricing") == "retired":
+        return False
+    meta["pricing"] = "retired"
+    meta["enabled"] = False
+    meta["retired_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    meta["retired_reason"] = (reason or "el proveedor ya no ofrece este modelo")[:200]
+    models[model_id] = meta
+    return True
+
+
+_retire_lock = threading.Lock()
+
+
+_avail_lock = threading.Lock()
+_avail_cache = {"at": 0.0, "providers": set()}
+AVAIL_TTL = 60.0
+
+
+def providers_with_keys():
+    """Provider ids that can answer right now (a key, or a local runtime).
+
+    Cached: the keychain spawns `security` per provider, so asking on every
+    /v1/models request made the endpoint time out on a cold start.
+    """
+    now = time.monotonic()
+    with _avail_lock:
+        if _avail_cache["providers"] and now - _avail_cache["at"] < AVAIL_TTL:
+            return set(_avail_cache["providers"])
+    found = set()
+    for provider_id, provider in (CATALOG.get("providers") or {}).items():
+        base = (provider.get("base_url") or "").strip().rstrip("/")
+        if provider_id in detect.LOCAL_RUNTIME_URLS and base in detect.LOCAL_RUNTIME_URLS[provider_id]:
+            found.add(provider_id)
+            continue
+        try:
+            if keychain.get_keys(provider_id):
+                found.add(provider_id)
+        except Exception:
+            continue
+    with _avail_lock:
+        _avail_cache["providers"] = found
+        _avail_cache["at"] = now
+    return set(found)
+
+
+def invalidate_availability():
+    with _avail_lock:
+        _avail_cache["at"] = 0.0
+
+
+_agent_sync_timer = None
+_agent_sync_lock = threading.Lock()
+
+
+def _schedule_agent_sync(delay: float = 15.0):
+    """Re-point the agents shortly after the catalog changes at runtime.
+
+    A retirement must reach ZCode/Kilo/OpenCode configs without waiting
+    for the next 4-hour cycle. Debounced: bursts of 404s collapse into a
+    single write instead of rewriting six files per request.
+    """
+    global _agent_sync_timer
+    with _agent_sync_lock:
+        if _agent_sync_timer is not None:
+            _agent_sync_timer.cancel()
+        def run():
+            try:
+                _connect_agents_once()
+            except Exception:
+                pass
+        _agent_sync_timer = threading.Timer(delay, run)
+        _agent_sync_timer.daemon = True
+        _agent_sync_timer.start()
+
+
+def retire_model(provider_id, model_id, reason):
+    """Retire a model at runtime after an upstream 404, and refresh the index."""
+    with _retire_lock:
+        if not _mark_retired(CATALOG, provider_id, model_id, reason):
+            return False
+        try:
+            control.save_catalog(CATALOG)
+            reload_catalog()
+        except Exception:
+            return False
+    try:
+        _schedule_agent_sync()
+    except Exception:
+        pass
+    try:
+        auto_sync._audit({
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "action": "retired_runtime",
+            "providers": {provider_id: {"added": [], "retired": [model_id], "notes": [reason]}},
+        })
+    except Exception:
+        pass
+    return True
+
+
 def resolve_model(requested):
     if requested in INDEX:
         return INDEX[requested]
+    if "/" not in str(requested or ""):
+        # A namespaced client strips the provider prefix and sends `auto`.
+        alias = "selva/" + str(requested).strip()
+        if alias in INDEX:
+            return INDEX[alias]
     matches = BY_MODEL.get(requested, [])
     return matches[0] if len(matches) == 1 else None
 
@@ -459,12 +580,24 @@ class Handler(BaseHTTPRequestHandler):
                 fallback_secret = keychain.get(provider_id)
                 if fallback_secret:
                     hints = [{"index": 0, "hint": keychain._mask(fallback_secret), "primary": True}]
+            pool = keychain.get_keys(provider_id)
+            if not pool and hints:
+                only_key = keychain.get(provider_id)
+                pool = [only_key] if only_key else []
+            for hint in hints:
+                hint_index = hint.get("index", 0)
+                hint["cooldown"] = (health.key_cooldown_remaining(provider_id, pool[hint_index])
+                                    if hint_index < len(pool) else 0)
             is_local = self._is_local_runtime(provider_id)
             secret_exists = bool(hints) or is_local
             preset = PRESET_MAP.get(provider_id, {})
             base_url = provider.get("base_url", "")
             models_out = []
+            snapshot = auto_sync.endpoint_snapshot() if provider_id == "openrouter" else {}
             for model_id, meta in provider.get("models", {}).items():
+                meta = auto_sync.effective_model(provider_id, model_id, meta, snapshot)
+                if meta is None:
+                    continue
                 workflows = meta.get("workflows")
                 if not isinstance(workflows, list) or not workflows:
                     workflows = detect.infer_workflows(model_id, meta.get("context"), True, provider_id)
@@ -516,6 +649,8 @@ class Handler(BaseHTTPRequestHandler):
             candidates = routing.rank_candidates(
                 route["alias"], INDEX, health, self._key_list, allow_paid_fallback=allow_paid
             )
+            if route["alias"] == "selva/auto-agentic-1m" and not candidates:
+                continue
             primary = candidates[0] if candidates else None
             primary_health = health.state_for(primary["provider"], primary["model_id"]) if primary else None
             families = {}
@@ -584,6 +719,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._host_ok():
             return self._send(403, {"error": "Host no permitido"})
+        if self.path.startswith("/auth/callback?") and not ALLOW_PROXY:
+            try:
+                enabled = plan.callback(self.path.partition("?")[2])
+                _connect_agents_once()
+                message = "ChatGPT conectado. Vuelve a Selva API." if enabled else "Sesión iniciada sin permiso para usar el plan."
+                return self._send(200, message.encode(), "text/plain; charset=utf-8")
+            except Exception:
+                return self._send(400, "No se completó la conexión. Revisa Proveedores en Selva API.".encode(), "text/plain; charset=utf-8")
         if self.path == "/":
             panel = (ROOT / "panel.html").read_bytes()
             return self._send(200, panel, "text/html; charset=utf-8", cookie=True)
@@ -700,15 +843,37 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/v1/models":
             if not self._bearer_ok():
                 return self._send(401, {"error": {"message": "Unauthorized", "type": "authentication_error"}})
+            # Only advertise what can actually answer right now: a provider
+            # with a key (or a local runtime) and a model that is not paid
+            # when the paid fallback is off. A stale entry in the client list
+            # is what makes ZCode or OpenCode fail on a model upstream retired.
+            allow_paid = self._allow_paid_fallback()
+            available = providers_with_keys()
+            concrete = []
+            for entry in INDEX.values():
+                if entry["provider"] not in available:
+                    continue
+                if not allow_paid and entry.get("pricing") in ("paid", "credits"):
+                    continue
+                concrete.append(entry)
             data = [
-                {"id": r["alias"], "object": "model", "owned_by": "selva", "name": r["name"]}
+                {"id": r["alias"], "object": "model", "owned_by": "selva", "name": r["name"], "context_length": r["context"]}
                 for r in routing.VIRTUAL_ROUTES
+                if r["alias"] != "selva/auto-agentic-1m" or any(
+                    routing.long_agent(m) and (allow_paid or m["pricing"] == "free") for m in concrete)
             ] + [
-                {"id": entry["alias"], "object": "model", "owned_by": entry["provider"], "name": entry["name"],
+                {"id": entry["alias"], "object": "model", "owned_by": entry["provider"],
+                 "name": auto_sync.agent_label(entry, entry["model_id"], entry["provider_name"]),
+                 "pricing": entry["pricing"],
+                 "capabilities": entry.get("capabilities") or {},
                  **({"context_length": entry["context"]} if entry.get("context") else {}),
                  **({"reasoning": entry["reasoning"], "reasoningEfforts": entry["reasoning"].get("efforts", {})} if entry.get("reasoning") else {})}
-                for entry in INDEX.values()
+                for entry in concrete
             ]
+            if not ALLOW_PROXY:
+                data.extend({"id":m["id"], "object":"model", "owned_by":"chatgpt", "name":m["name"],
+                             "pricing":"subscription","context_length":m["declared_context"],
+                             "capabilities":m["capabilities"]} for m in plan.available())
             return self._send(200, {"object": "list", "data": data})
         return self._send(404, {"error": "Not found"})
 
@@ -734,7 +899,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 return self._send(415, {"error": "Formato no permitido"})
             try:
-                payload = self._read_json()
+                payload = self._read_json(limit=16_000_000)
             except (ValueError, UnicodeError):
                 return self._send(400, {"error": "JSON inválido"})
             if not isinstance(payload, dict):
@@ -747,6 +912,24 @@ class Handler(BaseHTTPRequestHandler):
                 or self.headers.get("X-Selva-Request") != "1"
                 or not self._origin_ok()):
             return self._send(403, {"error": "Solicitud local no autorizada"})
+
+        if self.path.startswith("/api/chatgpt/") and not ALLOW_PROXY:
+            action = self.path.rsplit("/",1)[1]
+            try:
+                if action == "login":
+                    plan.start(self.server.server_port)
+                elif action == "sync":
+                    plan.sync()
+                    _connect_agents_once()
+                elif action == "logout":
+                    revoked = plan.disconnect()
+                    _connect_agents_once()
+                    return self._send(200, {**plan.status(), "revoked":revoked})
+                elif action != "status":
+                    return self._send(404, {"error":"Acción desconocida"})
+                return self._send(200, plan.status())
+            except Exception:
+                return self._send(502, {"error":"No se pudo actualizar ChatGPT. Revisa la conexión y el acceso al llavero."})
 
         if self.path == "/api/token/copy":
             token = keychain.ensure_gateway_token()
@@ -875,6 +1058,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     keychain.put(provider, secret.strip())
                     count = len(keychain.get_keys(provider))
+                invalidate_availability()
             except Exception:
                 return self._send(500, {"error": "No se pudo guardar la clave"})
             return self._send(200, {"ok": True, "keys_count": count})
@@ -1130,7 +1314,9 @@ class Handler(BaseHTTPRequestHandler):
             )
             if not candidates:
                 return self._send(503, {"error": {
-                    "message": f"No hay modelos con clave configurada para la ruta {requested_model}",
+                    "message": ("No hay modelos disponibles con herramientas y 1.000.000 de tokens. No se redujo el contexto."
+                                if routing.normalize_virtual(requested_model) == "selva/auto-agentic-1m"
+                                else f"No hay modelos con clave configurada para la ruta {requested_model}"),
                     "type": "provider_key_missing",
                     "code": "provider_key_missing",
                 }})
@@ -1147,9 +1333,27 @@ class Handler(BaseHTTPRequestHandler):
                         "type": "provider_key_missing",
                     }})
             elif not entry:
-                return self._send(404, {"error": {"message": "Model not found", "type": "invalid_request_error"}})
+                return self._send(404, {"error": {
+                    "message": (f"El modelo {requested_model} no esta disponible en Selva API. "
+                                "Puede que el proveedor lo haya retirado: refresca la lista de "
+                                "modelos o usa selva/auto."),
+                    "type": "invalid_request_error",
+                    "code": "model_not_found",
+                }})
             else:
                 candidates = [entry]
+
+        _dbg = os.environ.get("SELVA_DEBUG") == "1"
+
+        def _log(line):
+            if _dbg:
+                try:
+                    with open("/tmp/selva-dbg.log", "a") as fh:
+                        fh.write(line + "\n")
+                except OSError:
+                    pass
+
+        _log(f"REQ model={requested_model} candidatos={len(candidates)}")
 
         last_status = 503
         last_raw = json.dumps({"error": {"message": "Provider key missing", "type": "provider_key_missing",
@@ -1173,7 +1377,7 @@ class Handler(BaseHTTPRequestHandler):
                 # Stable non-PII id required by the provider; derived from the gateway, never rotated.
                 body = dict(body)
                 body["safety_identifier"] = SAFETY_IDENTIFIER
-            for key in keys:
+            for key_index, key in health.order_keys(candidate["provider"], keys):
                 attempt += 1
                 tried.append(candidate["alias"])
                 started = time.monotonic()
@@ -1190,7 +1394,9 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     with urlopen(request, timeout=300) as response:
                         ms = int((time.monotonic() - started) * 1000)
+                        _log(f"  OK route={candidate['alias']} status={response.status}")
                         health.record_runtime_result(candidate["provider"], candidate["model_id"], response.status, ms)
+                        health.record_key_result(candidate["provider"], key, response.status)
                         health.record_route_event(requested_model, candidate["alias"], ms, attempt, True)
                         health.record_usage(
                             candidate["provider"], candidate["model_id"],
@@ -1204,6 +1410,7 @@ class Handler(BaseHTTPRequestHandler):
                             self.send_header("X-Selva-Route", candidate["alias"])
                             self.send_header("X-Selva-Model", routing.canonical_model_slug(candidate["model_id"], candidate["provider"]))
                             self.send_header("X-Selva-Tried", ",".join(tried))
+                            self.send_header("X-Selva-Key-Index", str(key_index))
                             self.end_headers()
                             if is_anthropic:
                                 for frame in routing.iter_openai_sse_to_anthropic_sse(response, requested_model):
@@ -1222,6 +1429,7 @@ class Handler(BaseHTTPRequestHandler):
                             "X-Selva-Route": candidate["alias"],
                             "X-Selva-Model": routing.canonical_model_slug(candidate["model_id"], candidate["provider"]),
                             "X-Selva-Tried": ",".join(tried),
+                            "X-Selva-Key-Index": str(key_index),
                         }
                         if is_anthropic:
                             oa_json = json.loads(raw)
@@ -1231,7 +1439,21 @@ class Handler(BaseHTTPRequestHandler):
                 except HTTPError as error:
                     ms = int((time.monotonic() - started) * 1000)
                     raw = error.read(65536)
-                    health.record_runtime_result(candidate["provider"], candidate["model_id"], error.code, ms)
+                    _log(f"  ERR route={candidate['alias']} code={error.code}")
+                    quota_hit = health.looks_like_quota(raw)
+                    auth_dead = health.looks_like_auth_dead(raw)
+                    model_gone = error.code == 404 and health.looks_like_model_gone(raw)
+                    retry_after = None
+                    try:
+                        ra_value = error.headers.get("Retry-After") if error.headers else None
+                        retry_after = int(ra_value) if ra_value else None
+                    except (TypeError, ValueError):
+                        retry_after = None
+                    if not model_gone:
+                        health.record_key_result(candidate["provider"], key, error.code,
+                                                 quota=quota_hit, retry_after=retry_after)
+                    health.record_runtime_result(candidate["provider"], candidate["model_id"], error.code, ms,
+                                                 quota=quota_hit)
                     health.record_usage(
                         candidate["provider"], candidate["model_id"],
                         routing.canonical_model_slug(candidate["model_id"], candidate["provider"]),
@@ -1239,13 +1461,32 @@ class Handler(BaseHTTPRequestHandler):
                     )
                     last_status = error.code
                     last_raw = raw
-                    if error.code in (401, 402, 429, 500, 502, 503, 504):
+                    if not model_gone and error.code in (400, 401, 402, 404, 405, 422, 429, 500, 502, 503, 504):
+                        # Un 404 o un 400 de un proveedor no condena la
+                        # peticion: el mismo modelo puede existir en otro
+                        # proveedor (o el slug no tener acceso en esa cuenta).
+                        # Se guarda como ultimo recurso y se sigue probando.
+                        continue
+                    if error.code == 403 and (quota_hit or auth_dead):
+                        # Quota or a dead key behind a 403: the next key may work.
+                        continue
+                    if model_gone:
+                        # The provider retired the model (for example a :free
+                        # slug that moved to paid). Retire it locally so the
+                        # next client listing stops offering it, and fail over.
+                        try:
+                            retire_model(candidate["provider"], candidate["model_id"],
+                                         "el proveedor respondio que el modelo no existe o dejo de ser gratis")
+                        except Exception:
+                            pass
+                        health.record_route_event(requested_model, candidate["alias"], ms, attempt, False)
                         continue
                     health.record_route_event(requested_model, candidate["alias"], ms, attempt, False)
-                    return self._send(error.code, raw, extra_headers={"X-Selva-Tried": ",".join(tried + [candidate["alias"]])})
+                    continue
                 except (URLError, TimeoutError, OSError):
                     ms = int((time.monotonic() - started) * 1000)
                     health.record_runtime_result(candidate["provider"], candidate["model_id"], 0, ms)
+                    health.record_key_result(candidate["provider"], key, 0)
                     health.record_usage(
                         candidate["provider"], candidate["model_id"],
                         routing.canonical_model_slug(candidate["model_id"], candidate["provider"]),
@@ -1258,8 +1499,50 @@ class Handler(BaseHTTPRequestHandler):
         health.record_route_event(requested_model, candidates[0]["alias"], 0, attempt, False)
         return self._send(last_status, last_raw, extra_headers={"X-Selva-Tried": ",".join(tried)})
 
+    def _plan_chat(self, payload, anthropic=False):
+        if ALLOW_PROXY:
+            return self._send(403, {"error":{"message":"ChatGPT requiere una sesión local."}})
+        alias = payload["model"]
+        started = False
+        try:
+            body = routing.anthropic_to_openai(payload,alias) if anthropic else payload
+            with plan.infer(body) as response:
+                chunks = plan.chunks(response, alias)
+                if not payload.get("stream"):
+                    data = plan.collect(chunks)
+                    return self._send(200, routing.openai_to_anthropic(data,alias) if anthropic else data,
+                                      extra_headers={"X-Selva-Route":alias})
+                def frames():
+                    for chunk in chunks:
+                        yield b"data: " + json.dumps(chunk).encode() + b"\n\n"
+                    yield b"data: [DONE]\n\n"
+                stream = routing.iter_openai_sse_to_anthropic_sse(frames(),alias) if anthropic else frames()
+                for frame in stream:
+                    if not started:
+                        self.send_response(200)
+                        self.send_header("Content-Type","text/event-stream")
+                        self.send_header("Cache-Control","no-store")
+                        self.send_header("X-Selva-Route",alias)
+                        self.end_headers()
+                        started = True
+                    self.wfile.write(frame)
+                    self.wfile.flush()
+                return
+        except Exception as exc:
+            if started:
+                self.close_connection = True
+                return
+            code = exc.code if isinstance(exc,HTTPError) else 401 if isinstance(exc,PermissionError) else 400 if isinstance(exc,(KeyError,TypeError,ValueError)) else 502
+            if isinstance(exc,HTTPError):
+                exc.close()
+            message = {429:"Límite de ChatGPT alcanzado.",401:"Vuelve a conectar ChatGPT.",
+                       403:"Tu plan no autoriza esta solicitud.",400:"Modelo, entrada o herramienta no compatible con ChatGPT."}
+            return self._send(code, {"error":{"message":message.get(code,"No se completó la solicitud de ChatGPT.")}})
+
     def _chat(self, payload):
         requested = str(payload.get("model") or "")
+        if requested.startswith("chatgpt/"):
+            return self._plan_chat(payload)
         return self._run_failover(
             requested,
             lambda entry: sanitize(payload, entry["model_id"]),
@@ -1268,6 +1551,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _anthropic_messages(self, payload):
         requested = str(payload.get("model") or "selva/auto-agentic")
+        if requested.startswith("chatgpt/"):
+            return self._plan_chat(payload, True)
         if not isinstance(payload.get("messages"), list) or not payload["messages"]:
             return self._send(400, {"error": {"type": "invalid_request_error", "message": "messages required"}})
         return self._run_failover(
@@ -1419,10 +1704,10 @@ def _run_auto_sync_once() -> dict | None:
         res.get("added") or res.get("retired")
         for res in (summary.get("providers") or {}).values()
     )
-    if not changed:
+    if not changed and work == CATALOG:
         return summary
     try:
-        notes = _classify_changes_with_ai(summary)
+        notes = _classify_changes_with_ai(summary) if changed else []
         if notes:
             summary["ai_notes"] = notes
     except Exception:
@@ -1447,6 +1732,41 @@ def _auto_sync_due(interval_seconds: int) -> bool:
         return (time.time() - last_ts) >= interval_seconds
     except Exception:
         return True
+
+
+def _connect_agents_once() -> dict:
+    """Point every agent installed on this machine at Selva API.
+
+    Runs at service start so a machine that installs Selva API keeps any
+    agent it already has (and any agent installed later) working, without
+    anyone opening a terminal or pressing a button.
+    """
+    try:
+        import connect_agents
+        result = connect_agents.connect_all()
+        if result.get("not_installed") is not None:
+            return result
+    except Exception:
+        pass
+    return {}
+
+
+def _start_agent_connect_background() -> None:
+    def loop():
+        previous = None
+        while True:
+            try:
+                auto_sync.refresh_endpoints(CATALOG)
+                snapshot = auto_sync.endpoint_snapshot()
+                if previous != snapshot:
+                    reload_catalog()
+                    _STATE_CACHE[:] = [None, None]
+                    if _connect_agents_once():
+                        previous = snapshot
+            except Exception as error:
+                print("Endpoint sync:", type(error).__name__, flush=True)
+            time.sleep(600)
+    threading.Thread(target=loop, daemon=True, name="selva-agent-connect").start()
 
 
 def _start_auto_sync_background(interval_seconds: int = 4 * 3600) -> None:
@@ -1476,6 +1796,8 @@ def main():
     args, _ = parser.parse_known_args()
     server = make_server(args.port)
     health.start_background_check(CATALOG, keychain.get)
+    threading.Thread(target=providers_with_keys, daemon=True, name="selva-avail-warm").start()
+    _start_agent_connect_background()
     _start_auto_sync_background()
     print(f"Selva API: http://127.0.0.1:{server.server_port}", flush=True)
     try:

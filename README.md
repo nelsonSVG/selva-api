@@ -24,11 +24,23 @@ Gateway local de modelos para el equipo **SELVA**. Una sola URL (`http://127.0.0
 - `selva/auto-long`: Contexto largo de 1M–4M tokens.
 - `selva/auto`: Respaldo general entre todos los proveedores con clave activa.
 
-Por defecto, las rutas `selva/auto-*` se mantienen estrictamente en modelos **Gratis ($0)**. Si añades un proveedor de pago, puedes activar el fallback opcional desde **Guía y rutas** y aun así los modelos gratuitos siempre tendrán prioridad. Si un proveedor responde `429` o `503`, Selva rota a la siguiente clave de respaldo o al siguiente proveedor sano automáticamente.
+Por defecto, las rutas `selva/auto-*` se mantienen estrictamente en modelos **Gratis ($0)**. Si añades un proveedor de pago, puedes activar el fallback opcional desde **Guía y rutas** y aun así los modelos gratuitos siempre tendrán prioridad. Si un proveedor responde `429` o `503`, Selva rota a la siguiente clave de respaldo o al siguiente proveedor sano automáticamente. Con varias claves por proveedor (botón **+ Respaldo** en el panel, por ejemplo claves de proyectos distintos de Google AI Studio), la clave que agota su quota queda en pausa por clave (sin castigar al modelo ni a las demás claves), se honra `Retry-After` si el proveedor lo envía, y el panel muestra `en pausa ~N min (quota)` junto a la clave afectada. La respuesta incluye el encabezado `X-Selva-Key-Index` con el índice de la clave que atendió.
 
 ## Instalación en tu laptop o computador
 
-### macOS y Linux (desde GitHub)
+### macOS sin Terminal (instalador)
+
+1. Abre `dist/Selva-API-2.0.dmg` (o pídelo al equipo de SVG Visual).
+2. Arrastra **Selva API** a **Applications**.
+3. Abre la app desde Applications. Ella sola instala el servidor, lo
+   deja levantado en `http://127.0.0.1:8768` y abre el panel.
+
+El instalador ya incluye Python para Apple Silicon e Intel. En el menú
+**Selva API** está la opción **Iniciar Selva API al iniciar sesión**:
+si está activada arranca al iniciar sesión; si se desactiva, arranca
+cuando abres la app. En ambos casos el servicio queda con KeepAlive.
+
+### macOS y Linux (desde GitHub, con Terminal)
 
 ```sh
 git clone https://github.com/svgvisual/selva-api.git

@@ -2,6 +2,7 @@
 
 State is nonsecret: status, timestamp, latency, cooldowns, and last route telemetry.
 """
+import hashlib
 import json
 import threading
 import time
@@ -13,6 +14,7 @@ ROOT = Path(__file__).resolve().parent
 STATE_PATH = ROOT / "health.json"
 _lock = threading.Lock()
 _cooldowns: dict[str, float] = {}
+_key_cooldowns: dict[str, float] = {}
 _last_routes: dict[str, dict] = {}
 _usage_stats: dict[str, dict] = {}
 
@@ -91,10 +93,144 @@ def cooldown_remaining(provider_id: str, model_id: str) -> int:
     return rem if rem > 0 else 0
 
 
-def record_runtime_result(provider_id: str, model_id: str, http_status: int, ms: int):
+# ---------------------------------------------------------------------------
+# Per-key quota rotation
+#
+# A provider/model cooldown punishes every key of the provider when only
+# one key exhausted its quota. These helpers track the pause per key
+# (identified by a one-way fingerprint, never the secret itself) so the
+# failover loop can skip an exhausted key, try the next healthy one, and
+# stop wasting a failed call on the dead key in every request.
+# ---------------------------------------------------------------------------
+
+_QUOTA_MARKERS = (
+    "resource_exhausted", "resource exhausted", "quota",
+    "rate_limit", "rate limit exceeded", "too many requests",
+    "requests per day", "requests per minute", "tokens per day",
+    "tokens per minute", "usage limit", "limit exceeded",
+    "insufficient_quota", "billing",
+)
+_MODEL_GONE_MARKERS = (
+    "unavailable for free", "model not found", "model_not_found",
+    "no such model", "does not exist", "unknown model", "invalid model",
+    "not a valid model", "model is not available", "model unavailable",
+    "decommissioned", "has been deprecated", "no longer available",
+)
+_AUTH_DEAD_MARKERS = (
+    "api_key_invalid", "invalid api key", "api key not valid",
+    "api_key_expired", "unauthenticated", "authentication failed",
+    "invalid authentication credentials",
+)
+
+QUOTA_KEY_COOLDOWN_SECONDS = 3600
+AUTH_KEY_COOLDOWN_SECONDS = 1800
+
+
+def key_fingerprint(key: str | None) -> str:
+    if not key or key == "local":
+        return "local"
+    return hashlib.sha256(str(key).encode()).hexdigest()[:12]
+
+
+def looks_like_quota(raw) -> bool:
+    if not raw:
+        return False
+    text = raw.decode("utf-8", "ignore").lower() if isinstance(raw, (bytes, bytearray)) else str(raw).lower()
+    return any(marker in text for marker in _QUOTA_MARKERS)
+
+
+def looks_like_auth_dead(raw) -> bool:
+    if not raw:
+        return False
+    text = raw.decode("utf-8", "ignore").lower() if isinstance(raw, (bytes, bytearray)) else str(raw).lower()
+    return any(marker in text for marker in _AUTH_DEAD_MARKERS)
+
+
+def looks_like_model_gone(raw) -> bool:
+    """True when the provider says the model itself no longer exists.
+
+    Distinct from a bad key or a quota hit: retiring the model and moving to
+    the next candidate is the only useful reaction, and it should never pause
+    the key that asked.
+    """
+    if not raw:
+        return False
+    text = raw.decode("utf-8", "ignore").lower() if isinstance(raw, (bytes, bytearray)) else str(raw).lower()
+    return any(marker in text for marker in _MODEL_GONE_MARKERS)
+
+
+def _key_alias(provider_id: str, key: str | None) -> str:
+    return f"{provider_id}#key:{key_fingerprint(key)}"
+
+
+def key_cooldown_remaining(provider_id: str, key: str | None) -> int:
+    until = _key_cooldowns.get(_key_alias(provider_id, key), 0.0)
+    rem = int(until - time.monotonic())
+    return rem if rem > 0 else 0
+
+
+def record_key_result(provider_id: str, key: str | None, http_status: int,
+                      quota: bool = False, retry_after: int | None = None):
+    """Pause one key (never the provider) based on how it failed.
+
+    Quota exhaustion and dead auth pause that key for a long stretch;
+    a plain 429 pauses briefly; success clears the pause. The state
+    file records only the fingerprint and timestamps, no secrets.
+    """
+    alias = _key_alias(provider_id, key)
+    if http_status == 200:
+        seconds = 0
+    elif quota:
+        seconds = retry_after if retry_after and retry_after > 0 else QUOTA_KEY_COOLDOWN_SECONDS
+        seconds = min(seconds, 21600)
+    elif http_status == 429:
+        seconds = retry_after if retry_after and retry_after > 0 else 60
+    elif http_status in (401, 403):
+        seconds = AUTH_KEY_COOLDOWN_SECONDS
+    elif http_status == 402:
+        seconds = QUOTA_KEY_COOLDOWN_SECONDS
+    elif http_status in (502, 503, 504, 0):
+        seconds = 30
+    else:
+        seconds = 0
+    with _lock:
+        if seconds > 0:
+            _key_cooldowns[alias] = time.monotonic() + seconds
+        else:
+            _key_cooldowns.pop(alias, None)
+        state = load_state()
+        kind = "quota" if quota else classify(http_status)
+        state[alias] = {
+            "status": kind,
+            "http": http_status,
+            "provider": provider_id,
+            "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "cooldown_until": int(time.time() + seconds) if seconds else 0,
+        }
+        save_state(state)
+    return seconds
+
+
+def any_key_available(provider_id: str, keys) -> bool:
+    keys = list(keys or [])
+    if not keys:
+        return False
+    return any(key_cooldown_remaining(provider_id, k) == 0 for k in keys)
+
+
+def order_keys(provider_id: str, keys):
+    """Original indices paired with keys, healthy keys first (stable)."""
+    indexed = list(enumerate(keys or []))
+    indexed.sort(key=lambda pair: key_cooldown_remaining(provider_id, pair[1]))
+    return indexed
+
+
+def record_runtime_result(provider_id: str, model_id: str, http_status: int, ms: int, quota: bool = False):
     alias = f"{provider_id}/{model_id}"
-    kind = "timeout" if http_status == 0 else classify(http_status)
-    cd = 0 if http_status == 200 else cooldown_seconds(http_status)
+    kind = "quota" if quota else ("timeout" if http_status == 0 else classify(http_status))
+    # A single key hitting its quota must not pause the model for every
+    # key of the provider: the per-key pause carries that signal.
+    cd = 0 if (http_status == 200 or quota) else cooldown_seconds(http_status)
     with _lock:
         if cd > 0:
             _cooldowns[alias] = time.monotonic() + cd

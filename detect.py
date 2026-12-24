@@ -57,23 +57,38 @@ def _zero(value):
 def classify(item, provider_id=""):
     pricing = item.get("pricing") or {}
     model_id = str(item.get("id", "")).lower()
-    paid = pricing.get("prompt") or pricing.get("completion")
-    if pricing:
-        zero = _zero(pricing.get("prompt")) and _zero(pricing.get("completion"))
-        for _, value in pricing.items():
-            if not _zero(value):
-                zero = False
-                break
-        return "GRATIS" if zero else "PAGO"
-    if model_id.endswith(":free") or model_id.endswith("-free") or "-free" in model_id:
+    if isinstance(pricing, dict) and pricing:
+        # Compare only money fields. Some providers add metadata inside
+        # pricing (currency, discount_percent, source, nested scopes) that
+        # is not a price and would falsely turn a $0 model into PAGO.
+        money_keys = (
+            "prompt", "completion", "input", "output", "request", "image",
+            "input_per_million", "output_per_million",
+            "cache_read_input_per_million", "cache_write_input_per_million",
+            "list_input_per_million", "list_output_per_million",
+            "reference_input_per_million", "reference_output_per_million",
+        )
+        present = [key for key in money_keys if pricing.get(key) is not None]
+        if present:
+            if not all(_zero(pricing.get(key)) for key in present):
+                return "PAGO"
+            if item.get("is_free") is False:
+                return "PAGO"
+            if any(a in present and b in present for a, b in (
+                ("prompt", "completion"), ("input", "output"), ("input_per_million", "output_per_million")
+            )):
+                return "GRATIS"
+    if item.get("is_free") is True:
+        return "GRATIS"
+    if item.get("is_free") is False:
+        return "PAGO"
+    if model_id.endswith(":free") or model_id.endswith("-free"):
         return "GRATIS"
     if provider_id in ("opencode", "fortytwo", "openrouter"):
         return "PAGO"
-    if provider_id in ("cheaperinference", "runcomputer", "groq", "gemini", "nvidia", "cloudflare", "cerebras", "sambanova", "cohere", "huggingface", "ollama", "zai", "kilo", "kado"):
+    if provider_id == "ollama":
         return "GRATIS"
     if provider_id in ("openai", "anthropic", "deepseek", "moonshot", "zhipu", "together", "fireworks"):
-        return "PAGO"
-    if paid:
         return "PAGO"
     return "VERIFICAR"
 
@@ -88,25 +103,48 @@ def context_of(item):
     return None
 
 
+def _features(item):
+    raw = item.get("features")
+    return [str(value).lower() for value in raw] if isinstance(raw, list) else []
+
+
+def _supports_tools(item):
+    params = item.get("supported_parameters")
+    params = params if isinstance(params, list) else []
+    features = _features(item)
+    return ("tools" in params or "tool-use" in features or "tool_use" in features
+            or "function-calling" in features)
+
+
 def capabilities_of(item):
     """Real capabilities reported by the provider /models payload.
 
     Never invents: tools/reasoning only when the provider lists them,
-    modalities only when architecture declares them. Returns a small
-    dict safe to persist in the catalog.
+    modalities only when architecture or features declare them. Returns
+    a small dict safe to persist in the catalog.
     """
     params = item.get("supported_parameters")
     params = params if isinstance(params, list) else []
+    features = _features(item)
     arch = item.get("architecture") or {}
     modalities = arch.get("input_modalities") if isinstance(arch, dict) else None
+    if not modalities:
+        modalities = item.get("input_modalities")
     if not isinstance(modalities, list):
         modalities = []
     modalities = [str(m).lower() for m in modalities if isinstance(m, str)][:6]
+    if not modalities:
+        for feature, modality in (("image-input", "image"), ("video-input", "video"),
+                                  ("audio-input", "audio"), ("file-input", "file"), ("pdf-input", "pdf")):
+            if feature in features and modality not in modalities:
+                modalities.append(modality)
     top = item.get("top_provider") or {}
     caps = {
-        "tools": "tools" in params,
+        "tools": _supports_tools(item) or item.get("supports_tools") is True,
+        "tools_declared": isinstance(item.get("supports_tools"), bool),
         "reasoning": bool(
             "reasoning" in params or "include_reasoning" in params or "reasoning_effort" in params
+            or "reasoning" in features or "reasoning-effort" in features
         ),
         "streaming": True,
         "modalities": modalities,
@@ -165,8 +203,8 @@ def discover(base_url, token=None, existing=None, provider_id="", include_paid=F
         headers["Authorization"] = "Bearer " + str(token).strip()
     request = Request(base + "/models", headers=headers)
     try:
-        with urlopen(request, timeout=20) as response:
-            raw = response.read(4_000_000)
+        with urlopen(request, timeout=45) as response:
+            raw = response.read(64_000_000)
         data = json.loads(raw)
     except HTTPError as error:
         if error.code in (401, 403) and not token:
@@ -191,6 +229,9 @@ def discover(base_url, token=None, existing=None, provider_id="", include_paid=F
             model_id = item.get("id") or item.get("name")
             if not isinstance(model_id, str) or not model_id or model_id in seen:
                 continue
+            mtype = item.get("type")
+            if isinstance(mtype, str) and mtype.strip() and mtype.strip().lower() not in ("text", "chat", "llm", "language"):
+                continue
             if any(word in model_id.lower() for word in (
                 "embed", "whisper", "tts", "transcribe", "rerank", "moderation",
                 "flux", "stable-diffusion", "lucid-origin",
@@ -212,7 +253,7 @@ def discover(base_url, token=None, existing=None, provider_id="", include_paid=F
             if status == "PAGO" and not include_paid:
                 continue
             ctx = context_of(item)
-            supports_tools = "tools" in (item.get("supported_parameters") or [])
+            supports_tools = _supports_tools(item)
             pricing_val = "free" if status == "GRATIS" else ("paid" if status == "PAGO" else "verify")
             models.append({
                 "id": normalized,

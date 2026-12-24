@@ -992,6 +992,48 @@ function renderWorkflows() {
   }
 }
 
+let planTimer;
+let planBusy = false;
+async function planAction(action) {
+  if (planBusy) return;
+  clearTimeout(planTimer);
+  planBusy = true;
+  const buttons = document.querySelectorAll(".plan-actions button");
+  buttons.forEach(b => b.disabled = true);
+  const status = $("#plan-status");
+  try {
+    const result = await postResult("/api/chatgpt/" + action, {});
+    if (!result.ok) {
+      status.textContent = result.error;
+      return;
+    }
+    const { connected, signed_in, pending, models, revoked } = result.data;
+    $("#plan-sync").hidden = !connected;
+    $("#plan-logout").hidden = !signed_in && !pending;
+    $("#plan-login").hidden = pending;
+    $("#plan-login").textContent = signed_in ? "Volver a autorizar" : "Continuar con ChatGPT";
+    $("#plan-list").hidden = !models.length;
+    $("#plan-list ul").replaceChildren(...models.map(name => {
+      const item = document.createElement("li");
+      item.textContent = name;
+      return item;
+    }));
+    status.textContent = pending ? "Termina la autorización en tu navegador."
+      : revoked === false ? "Sesión local cerrada. Revisa el acceso en los ajustes de ChatGPT."
+      : connected ? `Plan conectado. Modelos disponibles: ${models.length}.`
+      : signed_in ? "Sesión iniciada sin permiso para usar el plan."
+      : "Sin conectar. OpenAI te pedirá autorización en el navegador.";
+    if (pending) planTimer = setTimeout(() => planAction("status"), 2000);
+  } finally {
+    planBusy = false;
+    buttons.forEach(b => b.disabled = false);
+  }
+}
+for (const action of ["login", "sync", "logout"]) {
+  $("#plan-" + action).addEventListener("click", () => planAction(action));
+}
+planAction("status");
+
 function renderProviders() {
   const grid = $("#providers");
   grid.replaceChildren();
@@ -1101,7 +1143,8 @@ function renderProviders() {
       const pool = el("div", "key-pool");
       for (const kh of provider.key_hints) {
         const row = el("div", "key-pool-row");
-        row.append(el("span", "", `${kh.primary ? "Principal" : "Respaldo " + (kh.index + 1)}: ${kh.hint}`));
+        const pausa = kh.cooldown > 0 ? ` · en pausa ~${Math.ceil(kh.cooldown / 60)} min (quota)` : "";
+        row.append(el("span", "", `${kh.primary ? "Principal" : "Respaldo " + (kh.index + 1)}: ${kh.hint}${pausa}`));
         const rm = el("button", "key-pool-remove", "Quitar");
         rm.type = "button";
         rm.setAttribute("aria-label", `Quitar clave ${kh.index + 1} de ${provider.name}`);
