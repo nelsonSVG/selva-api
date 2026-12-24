@@ -42,6 +42,8 @@ def _merge_example_updates(data: dict) -> dict:
             changed = True
 
     for pid, ex_prov in (example.get("providers") or {}).items():
+        if data.get("schema_version", 1) >= 3 and pid != "apinex":
+            continue
         if pid not in providers:
             providers[pid] = ex_prov
             changed = True
@@ -61,8 +63,8 @@ def _merge_example_updates(data: dict) -> dict:
                     if "pricing" not in existing_models[mid] and "pricing" in ex_meta:
                         existing_models[mid]["pricing"] = ex_meta["pricing"]
                         changed = True
-    if data.get("schema_version", 1) < 3:
-        data["schema_version"] = 3
+    if data.get("schema_version", 1) < 4:
+        data["schema_version"] = 4
         changed = True
     if changed:
         save_catalog(data)
@@ -78,7 +80,7 @@ def load_catalog():
     try:
         data = json.loads(CATALOG_PATH.read_text())
         if isinstance(data, dict) and isinstance(data.get("providers"), dict):
-            if CATALOG_PATH == ROOT / "catalog.json" and data.get("schema_version", 1) < 3:
+            if CATALOG_PATH == ROOT / "catalog.json" and data.get("schema_version", 1) < 4:
                 return _merge_example_updates(data)
             if not isinstance(data.get("settings"), dict):
                 data["settings"] = {"allow_paid_fallback": False}
@@ -181,7 +183,7 @@ def validate_provider(payload):
         raise ValueError("Identificador de proveedor inválido")
     if not name or len(name) > 80:
         raise ValueError("Nombre inválido")
-    if not isinstance(models, list) or not models:
+    if not isinstance(models, list) or (not models and tier == "paid"):
         raise ValueError("Añade al menos un modelo")
     default_pricing = "paid" if tier == "paid" else ("verify" if tier == "verify" else "free")
     clean = {}

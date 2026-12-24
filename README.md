@@ -10,7 +10,8 @@ Gateway local de modelos para el equipo **SELVA**. Una sola URL (`http://127.0.0
 
 ## Proveedores incluidos
 
-- **Catálogo inicial gratuito ($0 / sin saldo requerido)**: **OpenCode Zen**, **OpenRouter (`:free`)**, **Groq**, **Google AI Studio (Gemini)**, **CheaperInference**, **RunComputer**, **Cloudflare Workers AI**, **Fortytwo**, **Hugging Face**, **NVIDIA NIM**, **Z.AI (GLM Flash)**, **SambaNova** y **Kilo Gateway**.
+- **Catálogos dinámicos**: Selva consulta los proveedores compatibles al arrancar, al registrar claves y cada hora. La disponibilidad y el precio dependen de cada cuenta. Los conectores locales se revisan cada 10 minutos y tras cambios del catálogo.
+- **APINEX [PROMO]**: selección explícita, fuera de Auto. Se cruzan catálogo público, permisos de cuenta y pruebas sintéticas de chat y herramientas. Las comprobaciones consumen cuota.
 - **En catálogo para verificar o con trial**: **Mistral** `[VERIFICAR]`, **Requesty** `[VERIFICAR]`, **SenseNova** `[VERIFICAR]`, **SEA-LION** `[PROMO]` trial y **Cohere** `[PROMO]` trial (sin uso comercial).
 - **Descubribles en 1 clic**: **Cerebras Inference** y **GitHub Models**.
 - **Opcionales de pago y personalizados**: **OpenAI**, **Anthropic**, **DeepSeek Direct**, **Moonshot / Kimi**, **Z.ai / GLM**, **Together AI** o cualquier endpoint HTTPS compatible con OpenAI.
@@ -30,7 +31,7 @@ Por defecto, las rutas `selva/auto-*` se mantienen estrictamente en modelos **Gr
 
 ### macOS sin Terminal (instalador)
 
-1. Abre `dist/Selva-API-2.0.dmg` (o pídelo al equipo de SVG Visual).
+1. Descarga el DMG desde [GitHub Releases](https://github.com/nelsonSVG/selva-api/releases/latest).
 2. Arrastra **Selva API** a **Applications**.
 3. Abre la app desde Applications. Ella sola instala el servidor, lo
    deja levantado en `http://127.0.0.1:8768` y abre el panel.

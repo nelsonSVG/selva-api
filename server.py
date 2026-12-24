@@ -293,7 +293,7 @@ def build_index(catalog):
             workflows = meta.get("workflows")
             if not isinstance(workflows, list) or not workflows:
                 workflows = detect.infer_workflows(model_id, meta.get("context"), True, provider_id)
-            if meta.get("pricing") == "retired":
+            if meta.get("pricing") in ("retired", "verify"):
                 continue
             if not provider_enabled or meta.get("enabled", True) is False:
                 continue
@@ -338,6 +338,7 @@ def _mark_retired(catalog, provider_id, model_id, reason):
     if not isinstance(meta, dict) or meta.get("pricing") == "retired":
         return False
     meta["pricing"] = "retired"
+    meta["runtime_retired"] = True
     meta["enabled"] = False
     meta["retired_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     meta["retired_reason"] = (reason or "el proveedor ya no ofrece este modelo")[:200]
@@ -486,6 +487,12 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, status, payload, content_type="application/json; charset=utf-8", cookie=False, extra_headers=None):
+        if status == 200 and getattr(self.server, "sync_enabled", False) and self.command == "POST" and (
+                self.path.startswith(("/api/keys", "/api/providers", "/api/models", "/api/settings"))):
+            invalidate_availability()
+            _schedule_agent_sync(2)
+            if self.path in ("/api/keys", "/api/providers", "/api/providers/cloudflare-account", "/api/providers/toggle"):
+                _sync_requested.set()
         if not isinstance(payload, bytes):
             payload = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
         self.send_response(status)
@@ -596,7 +603,7 @@ class Handler(BaseHTTPRequestHandler):
             snapshot = auto_sync.endpoint_snapshot() if provider_id == "openrouter" else {}
             for model_id, meta in provider.get("models", {}).items():
                 meta = auto_sync.effective_model(provider_id, model_id, meta, snapshot)
-                if meta is None:
+                if meta is None or meta.get("pricing") == "retired":
                     continue
                 workflows = meta.get("workflows")
                 if not isinstance(workflows, list) or not workflows:
@@ -994,6 +1001,15 @@ class Handler(BaseHTTPRequestHandler):
             provider = CATALOG["providers"].get(provider_id)
             if not provider:
                 return self._send(400, {"error": "Proveedor desconocido"})
+            if provider.get("tier") != "paid" and not payload.get("metadata_only") and provider_id not in detect.LOCAL_RUNTIME_URLS:
+                try:
+                    result = _sync_provider(provider_id)
+                except Exception:
+                    return self._send(502, {"error":"No se pudo sincronizar el catálogo"})
+                if result.get("notes") and not result["added"] and not result["kept"]:
+                    return self._send(409, {"error":result["notes"][0]})
+                return self._send(200, {"ok":True,"added":len(result["added"]),
+                    "updated":len(result["retired"]), "total":len(CATALOG["providers"][provider_id]["models"])})
             base_url = provider.get("base_url", "")
             if "{ACCOUNT_ID}" in base_url:
                 return self._send(400, {"error": "Configura primero tu Cloudflare Account ID"})
@@ -1095,7 +1111,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not key or "{ACCOUNT_ID}" in (provider.get("base_url") or ""):
                     skipped += len(provider.get("models", {}))
                     continue
-                for model_id in provider.get("models", {}):
+                for model_id, meta in provider.get("models", {}).items():
+                    if meta.get("pricing") != "free" or not meta.get("enabled",True):
+                        continue
                     results[f"{provider_id}/{model_id}"] = health.check_model(provider_id, model_id, provider, key)
             return self._send(200, {"results": results, "checked": len(results), "skipped": skipped})
 
@@ -1199,6 +1217,8 @@ class Handler(BaseHTTPRequestHandler):
                 provider_id, provider = control.validate_provider(payload)
             except ValueError as error:
                 return self._send(400, {"error": str(error)})
+            if not provider["models"] and provider_id in CATALOG["providers"]:
+                return self._send(409, {"error":"El proveedor ya existe. Usa Sincronizar."})
             CATALOG["providers"][provider_id] = provider
             control.save_catalog(CATALOG)
             reload_catalog()
@@ -1249,6 +1269,9 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(enabled, bool):
                 return self._send(400, {"error": "Valor inválido para enabled"})
             provider["models"][model_id]["enabled"] = enabled
+            if not enabled:
+                provider["models"][model_id].pop("probe_pending",None)
+                provider["models"][model_id].pop("runtime_retired",None)
             control.save_catalog(CATALOG)
             reload_catalog()
             _STATE_CACHE[1] = None
@@ -1442,7 +1465,8 @@ class Handler(BaseHTTPRequestHandler):
                     _log(f"  ERR route={candidate['alias']} code={error.code}")
                     quota_hit = health.looks_like_quota(raw)
                     auth_dead = health.looks_like_auth_dead(raw)
-                    model_gone = error.code == 404 and health.looks_like_model_gone(raw)
+                    model_gone = ((error.code == 404 and health.looks_like_model_gone(raw))
+                                  or (error.code == 402 and candidate["provider"] == "apinex"))
                     retry_after = None
                     try:
                         ra_value = error.headers.get("Retry-After") if error.headers else None
@@ -1684,7 +1708,48 @@ def _classify_changes_with_ai(summary: dict) -> list:
     return [content[:2000]] if content else []
 
 
-def _run_auto_sync_once() -> dict | None:
+_sync_requested = threading.Event()
+_cycle_lock = threading.Lock()
+_writers_lock = threading.Lock()
+
+
+def _sync_provider(pid):
+    with _cycle_lock:
+        original = copy.deepcopy(CATALOG["providers"][pid])
+        work = copy.deepcopy(original)
+        result = auto_sync.reconcile_provider(pid, work, _model_key_lookup)
+        auto_sync.probe_added_models({"providers":{pid:work}}, {"providers":{pid:result}}, _model_key_lookup)
+        if work != original:
+            _commit_providers({pid:original}, {pid:work})
+        return result
+
+
+def _commit_providers(before, after):
+    with _retire_lock:
+        latest = control.load_catalog()
+        changed = False
+        for pid, provider in after.items():
+            if provider == before.get(pid):
+                continue
+            if latest["providers"].get(pid) != before.get(pid):
+                _sync_requested.set()
+                continue
+            latest["providers"][pid] = provider
+            changed = True
+        if changed:
+            control.save_catalog(latest)
+            reload_catalog()
+            invalidate_availability()
+            _STATE_CACHE[:] = [None, None]
+            _schedule_agent_sync(2)
+
+
+def _run_auto_sync_once():
+    with _cycle_lock:
+        return _reconcile_cycle()
+
+
+def _reconcile_cycle() -> dict | None:
     """Reconcile the free catalog against live provider prices.
 
     Retires free-to-paid drift (e.g. a model that stopped being :free),
@@ -1698,29 +1763,10 @@ def _run_auto_sync_once() -> dict | None:
     # threads iterate it threw "dictionary changed size during iteration"
     # (seen on /api/state). The reconciled copy goes to disk first, then
     # globals rebind via reload_catalog in one consistent step.
-    work = copy.deepcopy(CATALOG)
+    original = copy.deepcopy(CATALOG)
+    work = copy.deepcopy(original)
     summary = auto_sync.reconcile_all(work, _model_key_lookup)
-    changed = any(
-        res.get("added") or res.get("retired")
-        for res in (summary.get("providers") or {}).values()
-    )
-    if not changed and work == CATALOG:
-        return summary
-    try:
-        notes = _classify_changes_with_ai(summary) if changed else []
-        if notes:
-            summary["ai_notes"] = notes
-    except Exception:
-        pass
-    control.save_catalog(work)
-    reload_catalog()
-    _STATE_CACHE[0] = None
-    _STATE_CACHE[1] = None
-    try:
-        import connect_agents
-        connect_agents.connect_all()
-    except Exception:
-        pass
+    _commit_providers(original["providers"], work["providers"])
     return summary
 
 
@@ -1743,7 +1789,8 @@ def _connect_agents_once() -> dict:
     """
     try:
         import connect_agents
-        result = connect_agents.connect_all()
+        with _writers_lock:
+            result = connect_agents.connect_all()
         if result.get("not_installed") is not None:
             return result
     except Exception:
@@ -1758,26 +1805,24 @@ def _start_agent_connect_background() -> None:
             try:
                 auto_sync.refresh_endpoints(CATALOG)
                 snapshot = auto_sync.endpoint_snapshot()
-                if previous != snapshot:
-                    reload_catalog()
-                    _STATE_CACHE[:] = [None, None]
-                    if _connect_agents_once():
-                        previous = snapshot
+                reload_catalog()
+                _STATE_CACHE[:] = [None, None]
+                _connect_agents_once()
             except Exception as error:
                 print("Endpoint sync:", type(error).__name__, flush=True)
             time.sleep(600)
     threading.Thread(target=loop, daemon=True, name="selva-agent-connect").start()
 
 
-def _start_auto_sync_background(interval_seconds: int = 4 * 3600) -> None:
+def _start_auto_sync_background(interval_seconds: int = 3600) -> None:
     def loop() -> None:
         while True:
             try:
-                if _auto_sync_due(interval_seconds):
-                    _run_auto_sync_once()
-            except Exception:
-                pass
-            time.sleep(interval_seconds)
+                _sync_requested.clear()
+                _run_auto_sync_once()
+            except Exception as exc:
+                print("Catalog sync:", type(exc).__name__, flush=True)
+            _sync_requested.wait(interval_seconds)
 
     threading.Thread(target=loop, daemon=True, name="selva-auto-sync").start()
 
@@ -1795,7 +1840,7 @@ def main():
     parser.add_argument("--port", type=int, default=PORT, help="Port to bind on 127.0.0.1")
     args, _ = parser.parse_known_args()
     server = make_server(args.port)
-    health.start_background_check(CATALOG, keychain.get)
+    server.sync_enabled = True
     threading.Thread(target=providers_with_keys, daemon=True, name="selva-avail-warm").start()
     _start_agent_connect_background()
     _start_auto_sync_background()

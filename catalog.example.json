@@ -1,9 +1,15 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "settings": {
     "allow_paid_fallback": false
   },
   "providers": {
+    "apinex": {
+      "name": "APINEX",
+      "base_url": "https://apinex.bond/v1",
+      "tier": "promo",
+      "models": {}
+    },
     "opencode": {
       "name": "OpenCode Zen",
       "base_url": "https://opencode.ai/zen/v1",

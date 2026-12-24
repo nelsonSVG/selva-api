@@ -593,12 +593,14 @@ function safeHttpsUrl(url) {
 }
 
 function tierLabel(tier) {
+  if (tier === "promo") return t("Promoción limitada", "Limited promotion");
   if (tier === "paid") return t("De pago", "Paid");
   if (tier === "verify") return t("Verificar saldo", "Verify balance");
   return t("Gratis $0", "Free $0");
 }
 
 function tierClass(tier) {
+  if (tier === "promo") return "tier-text-verify";
   if (tier === "paid") return "tier-text-paid";
   if (tier === "verify") return "tier-text-verify";
   return "tier-text-free";
@@ -1053,7 +1055,7 @@ function renderProviders() {
   const visible = sorted.filter((p) => {
     const t = p.tier || "free";
     if (state.providerTierFilter === "free") return t === "free";
-    if (state.providerTierFilter === "paid_verify") return t === "paid" || t === "verify";
+    if (state.providerTierFilter === "paid_verify") return ["paid","verify","promo"].includes(t);
     return true;
   });
 
@@ -1432,6 +1434,8 @@ function renderModels() {
     const pricing = model.pricing || "free";
     if (pricing === "free") {
       wfMeta.append(el("span", "free-mark", "Gratis $0"));
+    } else if (pricing === "promo") {
+      wfMeta.append(el("span", "verify-mark", "[PROMO]"));
     } else if (pricing === "paid") {
       wfMeta.append(el("span", "paid-mark", "De pago"));
     } else {
@@ -2057,7 +2061,7 @@ $("#provider-form").addEventListener("submit", async (event) => {
       pricing: defaultPricing,
     });
   }
-  if (!models.length) {
+  if (!models.length && tier === "paid") {
     toast("Añade al menos un modelo");
     return;
   }

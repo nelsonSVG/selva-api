@@ -30,7 +30,7 @@ class ReasoningMetadataTests(unittest.TestCase):
             def read(self, limit):
                 return json.dumps({"data": [
                     {"id": "existing", "reasoning_efforts": ["low", "high"]},
-                    {"id": "new-free", "supported_parameters": ["reasoning"]},
+                    {"id": "new-free", "is_free": True, "supported_parameters": ["reasoning"]},
                 ]}).encode()
         with patch.object(detect, "urlopen", return_value=Response()):
             result = detect.discover("https://example.com/v1", existing=["existing"], provider_id="groq")

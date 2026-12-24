@@ -399,6 +399,8 @@ def rank_candidates(requested: str, index: dict, health_mod, key_lookup, allow_p
         if "{ACCOUNT_ID}" in base_url or "{" in base_url:
             continue
         pricing = entry.get("pricing", "free")
+        if pricing in ("promo", "retired", "verify"):
+            continue
         if pricing != "free" and not allow_paid_fallback:
             continue
         keys = key_lookup(entry["provider"])

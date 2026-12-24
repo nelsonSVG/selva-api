@@ -76,13 +76,13 @@ def models():
             continue
         # Sin clave no hay llamada posible: no se le ofrece al agente un
         # modelo que va a responder 503.
-        if not keychain.get_keys(provider_id):
+        if provider_id not in auto_sync.LOCAL_RUNTIMES and not keychain.get_keys(provider_id):
             continue
         for model_id, meta in provider["models"].items():
             meta = auto_sync.effective_model(provider_id, model_id, meta, snapshot)
             if meta is None:
                 continue
-            if meta.get("pricing") == "retired" or meta.get("enabled", True) is False:
+            if meta.get("pricing") in ("retired","verify") or meta.get("enabled", True) is False:
                 continue
             if not allow_paid and meta.get("pricing") in ("paid", "credits"):
                 continue
@@ -109,6 +109,8 @@ def models():
 
 
 def atomic_write(path, content, mode=0o600):
+    if path.is_file() and path.read_text() == content and path.stat().st_mode & 0o777 == mode:
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(dir=str(path.parent), prefix="." + path.name + ".")
     try:
@@ -367,13 +369,17 @@ def connect_all(present_only=True):
         "codex": codex,
         "claude": claude,
     }
-    results = {"models": len(entries), "not_installed": [], "commands": {}}
+    results = {"models": len(entries), "not_installed": [], "commands": {}, "failed": []}
     for name, writer in writers.items():
         if present_only and not agent_present(name):
             results[name] = None
             results["not_installed"].append(name)
             continue
-        results[name] = writer(entries, token)
+        try:
+            results[name] = writer(entries, token)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            results["failed"].append(name)
+            continue
         results["commands"][name] = agent_command(name)
     return results
 

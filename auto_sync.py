@@ -23,7 +23,7 @@ import json
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from urllib.request import urlopen
+from urllib.request import urlopen, Request
 from pathlib import Path
 
 import detect
@@ -67,6 +67,9 @@ def endpoint_snapshot():
 
 
 def effective_model(pid, mid, meta, snapshot):
+    if pid == "apinex" and (meta.get("pricing") != "promo" or
+                            not (meta.get("capabilities") or {}).get("probed_at")):
+        return None
     info = snapshot.get(mid) if pid == "openrouter" else None
     if not info:
         return meta
@@ -105,23 +108,9 @@ def refresh_endpoints(catalog):
     temp.replace(ENDPOINT_PATH)
 AUDIT_PATH = ROOT / "auto-sync-audit.jsonl"
 
-# Providers whose /models is meaningful as a free-tier catalog.
-SYNC_PROVIDERS = (
-    "openrouter", "opencode", "groq", "gemini", "nvidia", "fortytwo",
-    "cheaperinference", "runcomputer", "cloudflare", "huggingface",
-    "zai", "sambanova", "kilo", "kado", "cerebras",
-    "mistral", "requesty", "cohere", "sensenova", "sea-lion",
-)
-
 # Providers retired upstream. Kept here so future /models probes and
 # radar suggestions stay blocked even if a stale key reappears.
 RETIRED_PROVIDERS = ("github",)
-
-# New models from these providers enter as "verify" until the bounded
-# probe passes (nvidia) or until the operator enables them by hand
-# (gemini, kilo: their /models payload carries no pricing, so a blanket
-# GRATIS would be unverified and would flood the routing pool).
-DEFAULT_ADD_PRICING = {"nvidia": "verify", "gemini": "verify", "kilo": "verify"}
 
 # Providers whose /models mixes paid and free offerings with no pricing
 # signal at all: auto additions are blocked; only curated entries and
@@ -209,18 +198,17 @@ def _provider_display(catalog, provider_id):
 def probe_added_models(catalog, summary, key_lookup, cap_per_provider=6, total_cap=12):
     """Probe new verify-priced additions and flip verdicts with evidence.
 
-    Only providers listed in DEFAULT_ADD_PRICING as verify are probed;
-    free-first providers already enter active without a probe. Total
-    probes per cycle are capped so the background thread stays bounded.
+    Only probe pending models with catalog price evidence. A successful
+    chat by itself never establishes a zero price.
     """
     probed = []
     budget = total_cap
     providers = catalog.get("providers") or {}
-    for pid in DEFAULT_ADD_PRICING:
-        if DEFAULT_ADD_PRICING.get(pid) != "verify":
+    for pid, result_info in summary["providers"].items():
+        if pid == "apinex" or result_info.get("notes"):
             continue
-        added = ((summary.get("providers") or {}).get(pid) or {}).get("added") or []
-        candidates = [mid for mid in added if (providers.get(pid, {}).get("models") or {}).get(mid, {}).get("pricing") == "verify"]
+        candidates = [mid for mid,meta in providers[pid]["models"].items()
+                      if meta.get("probe_pending") and meta.get("pricing") == "verify"]
         if not candidates or budget <= 0:
             continue
         provider = providers.get(pid) or {}
@@ -232,13 +220,17 @@ def probe_added_models(catalog, summary, key_lookup, cap_per_provider=6, total_c
         except Exception as exc:
             summary.setdefault("probe_notes", []).append("%s: key_lookup %s" % (pid, type(exc).__name__))
             continue
+        if isinstance(keys,str):
+            keys = [keys]
         if not keys:
             summary.setdefault("probe_notes", []).append("%s: sin clave para sondar" % pid)
             continue
+        candidates.sort(key=lambda mid:provider["models"][mid].get("checked",0))
         batch = candidates[: min(cap_per_provider, budget)]
         for index, mid in enumerate(batch):
             result = probe_models.probe_model(base_url, keys[0], mid)
             entry = provider["models"][mid]
+            entry["checked"] = int(time.time())
             display = entry.get("name", mid)
             for tag in PRICE_TAGS.values():
                 display = display.replace(tag + " ", "")
@@ -247,22 +239,27 @@ def probe_added_models(catalog, summary, key_lookup, cap_per_provider=6, total_c
             verdict = result["verdict"]
             note = {"model": pid + "/" + mid, "verdict": verdict, "error": result["error"]}
             if verdict == "free":
+                entry.pop("probe_pending",None)
                 entry["pricing"] = "free"
                 entry["enabled"] = True
                 entry["name"] = display_name("free", display, provider.get("name", pid), ctx)
                 entry["capabilities"] = {**(entry.get("capabilities") or {}), "tools": True, "streaming": True,
                                          "probed_at": _utc_now()}
             elif verdict == "free_no_tools":
+                entry.pop("probe_pending",None)
                 entry["pricing"] = "free"
                 entry["enabled"] = True
                 entry["name"] = display_name("free", display, provider.get("name", pid), ctx)
                 entry["capabilities"] = {**(entry.get("capabilities") or {}), "tools": False, "streaming": True,
                                          "probed_at": _utc_now()}
             elif verdict == "dead":
+                entry.pop("probe_pending",None)
+                entry["runtime_retired"] = True
                 entry["pricing"] = "retired"
                 entry["enabled"] = False
                 entry["retired_reason"] = "sonda: " + str(result["error"])
             elif verdict == "credits":
+                entry.pop("probe_pending",None)
                 entry["pricing"] = "credits"
                 entry["enabled"] = False
                 entry["name"] = display_name("credits", display, provider.get("name", pid), ctx)
@@ -272,12 +269,82 @@ def probe_added_models(catalog, summary, key_lookup, cap_per_provider=6, total_c
                 entry["probe_note"] = result["error"] or "sin respuesta OK"
             probed.append(note)
             budget -= 1
-            if budget <= 0:
+            if budget <= 0 or result["error"] in ("rate_limited","auth","credits_or_payment"):
                 break
             if index < len(batch) - 1:
                 time.sleep(probe_models.PACE_SECONDS)
     summary["probes"] = probed
     return probed
+
+
+APINEX = "https://apinex.bond/v1"
+
+
+def _promo_rows(url, field, key=None):
+    headers = {"User-Agent":"SelvaAPI/2.1", "Accept":"application/json"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    with urlopen(Request(url, headers=headers), timeout=20) as response:
+        rows = json.loads(response.read(4_000_000))[field]
+    if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) and r.get("id") for r in rows):
+        raise ValueError("Catálogo APINEX incompleto")
+    return rows
+
+
+def promo_candidates(rows, account):
+    result = {}
+    for row in rows:
+        mid = row["id"]
+        if (mid not in account or not re.fullmatch(r"free/[\w.-]+", mid, re.ASCII)
+                or row.get("provider") != "Free" or row.get("allowFree") is not True
+                or row.get("health") != "live" or row.get("status") != "active"
+                or any(row.get(k) is None or not detect._zero(row[k])
+                       for k in ("dollarsPer1M", "outputDollarsPer1M"))):
+            continue
+        window = re.fullmatch(r"(\d+)([KM]?)", str(row.get("contextWindow", "")).upper())
+        ctx = int(window[1]) * {"":1,"K":1000,"M":1000000}[window[2]] if window else None
+        result[mid] = {"name":row.get("name") or mid, "context":ctx,
+                       "modalities":["text","image"] if row.get("supportsVision") is True else ["text"]}
+    return result
+
+
+def _promo_sync(provider, key, result):
+    if not key or provider["base_url"].rstrip("/") != APINEX:
+        return result
+    rows = _promo_rows("https://apinex.bond/api/public/models", "models")
+    account = {r["id"] for r in _promo_rows(APINEX+"/models", "data", key)}
+    eligible = promo_candidates(rows, account)
+    models = provider.setdefault("models", {})
+    for mid, meta in models.items():
+        if mid not in eligible and meta.get("pricing") != "retired":
+            meta.update(pricing="retired", retired_reason="Fuera del catálogo promocional")
+            result["retired"].append(mid)
+    # Probe only new/recovered candidates, at most four requests per cycle.
+    budget = 2
+    for mid in sorted(eligible, key=lambda m: (m != "free/deepseek-v4.1-flash", models.get(m,{}).get("checked",0))):
+        item = eligible[mid]
+        meta = models.setdefault(mid, {"pricing":"verify"})
+        if meta.get("enabled") is False and not meta.get("runtime_retired"):
+            continue
+        if meta.get("pricing") != "promo" or not meta.get("capabilities",{}).get("probed_at"):
+            if not budget or time.time() - meta.get("checked",0) < 3600:
+                continue
+            budget -= 1
+            meta["checked"] = int(time.time())
+            probe = probe_models.probe_model(APINEX,key,mid)
+            if not probe["chat"] or probe["error"]:
+                if probe["error"] in ("rate_limited","auth","credits_or_payment"):
+                    budget = 0
+                continue
+            meta.update(pricing="promo", enabled=True,
+                        capabilities={"tools":probe["tools"],"tools_declared":True,"probed_at":_utc_now()})
+            meta.pop("runtime_retired",None)
+            meta.pop("retired_reason",None)
+            result["added"].append(mid)
+        meta.update(name=item["name"],context=item["context"],
+                    workflows=detect.infer_workflows(mid,item["context"],meta["capabilities"]["tools"],"apinex"))
+        meta["capabilities"]["modalities"] = item["modalities"]
+    return result
 
 
 def reconcile_provider(provider_id: str, provider: dict, key_lookup) -> dict:
@@ -295,13 +362,17 @@ def reconcile_provider(provider_id: str, provider: dict, key_lookup) -> dict:
     except Exception as exc:
         result["notes"].append("claves no legibles: %s" % type(exc).__name__)
         return result
-    key = keys[0] if keys else None
+    key = keys if isinstance(keys,str) else keys[0] if keys else None
+    if provider_id == "apinex":
+        return _promo_sync(provider,key,result)
     existing = list((provider.get("models") or {}).keys())
     allow_additions = bool(key) or provider_id in PUBLIC_MODELS_PROVIDERS
     allow_drift = bool(key)
     if not key:
         result["notes"].append(
             "sin clave en el llavero: sin retiros por drift, altas solo si el catalogo es publico")
+        if not allow_additions:
+            return result
     try:
         probe = detect.discover(base_url, key, [], provider_id=provider_id, include_paid=True)
     except ValueError as err:
@@ -315,6 +386,15 @@ def reconcile_provider(provider_id: str, provider: dict, key_lookup) -> dict:
     paid_ids = {m["id"] for m in probe.get("paid", [])}
     verify_ids = {m["id"] for m in probe.get("verify", [])}
     all_ids = free_ids | paid_ids | verify_ids
+    if not all_ids and not probe.get("unavailable") and probe.get("total") != 0:
+        result["notes"].append("sondeo fallido: catálogo sin filas reconocibles")
+        return result
+    if probe.get("total") == 0:
+        provider["empty_reads"] = provider.get("empty_reads",0) + 1
+        if provider["empty_reads"] < 2:
+            return result
+    else:
+        provider.pop("empty_reads",None)
 
     catalog_models = provider.setdefault("models", {})
     for group in ("free", "verify", "paid"):
@@ -322,6 +402,24 @@ def reconcile_provider(provider_id: str, provider: dict, key_lookup) -> dict:
             meta = catalog_models.get(item["id"])
             if not meta:
                 continue
+            if group == "verify" and meta.pop("probe_pending",None):
+                meta["price_pending"] = True
+            if (group == "free" and meta.get("pricing") in ("verify","paid","credits")
+                    and not meta.get("probe_pending") and meta.get("enabled",True)):
+                meta["pricing"] = "free"
+                meta.pop("price_pending",None)
+                result["added"].append(item["id"])
+            if group == "free" and meta.get("pricing") == "retired" and meta.get("runtime_retired"):
+                meta.update(pricing="verify",probe_pending=True,enabled=False)
+                meta.pop("runtime_retired",None)
+            elif group == "free" and meta.get("pricing") == "retired" and meta.get("catalog_retired"):
+                if meta.pop("was_pending",False):
+                    meta.update(pricing="verify",probe_pending=True)
+                else:
+                    meta["pricing"] = "free"
+                for field in ("catalog_retired","retired_reason","retired_at","price_pending"):
+                    meta.pop(field,None)
+                result["added"].append(item["id"])
             old = meta.get("capabilities") or {}
             fresh = item.get("capabilities") or {}
             merged = {**old, **fresh}
@@ -344,18 +442,23 @@ def reconcile_provider(provider_id: str, provider: dict, key_lookup) -> dict:
                 meta["pricing"] = "free"
                 meta["name"] = re.sub(r"^\[VERIFICAR\]", "[GRATIS]", meta.get("name") or item["id"])
     display = provider.get("name") or provider_id.title()
-    add_pricing = DEFAULT_ADD_PRICING.get(provider_id, "free")
     for model_id in existing:
         meta = catalog_models.get(model_id) or {}
-        if meta.get("pricing") != "free" and not meta.get("price_pending"):
+        if meta.get("pricing") != "free" and not meta.get("price_pending") and not meta.get("probe_pending"):
             result["kept"] += 1
             continue
         if model_id in paid_ids and allow_drift:
+            meta.pop("price_pending",None)
+            meta["was_pending"] = meta.pop("probe_pending", False)
+            meta["catalog_retired"] = True
             meta["pricing"] = "retired"
             meta["retired_reason"] = "paso a pago segun /models del proveedor"
             meta["retired_at"] = _utc_now()
             result["retired"].append(model_id)
-        elif model_id not in all_ids and allow_drift and len(all_ids) >= 3:
+        elif model_id not in all_ids and allow_drift:
+            meta.pop("price_pending",None)
+            meta["was_pending"] = meta.pop("probe_pending", False)
+            meta["catalog_retired"] = True
             meta["pricing"] = "retired"
             meta["retired_reason"] = "desaparecio del catalogo /models del proveedor"
             meta["retired_at"] = _utc_now()
@@ -368,13 +471,14 @@ def reconcile_provider(provider_id: str, provider: dict, key_lookup) -> dict:
 
     for item in probe.get("free", []):
         mid = item["id"]
-        pricing = add_pricing if provider_id in DEFAULT_ADD_PRICING else "free"
+        pricing = "verify"
         if mid not in catalog_models:
             catalog_models[mid] = {
                 "name": display_name(pricing, item.get("name") or mid, display, item.get("context")),
                 "context": item.get("context"),
                 "pricing": pricing,
-                "enabled": pricing == "free",
+                "enabled": False,
+                "probe_pending": True,
                 "workflows": item.get("workflows") or ["vibecoding"],
                 **({"capabilities": item["capabilities"]} if item.get("capabilities") else {}),
                 **({"reasoning": item["reasoning"]} if item.get("reasoning") else {}),
@@ -395,9 +499,10 @@ def reconcile_all(catalog: dict, key_lookup, ai_notes: list | None = None) -> di
                "providers": {}, "ai_notes": ai_notes or []}
     providers = catalog.get("providers") or {}
     attempted = 0
-    for pid in SYNC_PROVIDERS:
+    for pid in sorted(providers, key=lambda name: name != "apinex"):
         provider = providers.get(pid)
-        if not provider or pid in RETIRED_PROVIDERS:
+        if (not provider or pid in RETIRED_PROVIDERS or provider.get("enabled") is False
+                or provider.get("tier") == "paid" or pid in LOCAL_RUNTIMES):
             continue
         attempted += 1
         try:

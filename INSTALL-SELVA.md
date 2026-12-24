@@ -7,7 +7,7 @@ retirando solo los modelos que dejaron de ser gratis.
 
 ## Instalación sin Terminal (recomendada)
 
-1. Abre el instalador `Selva-API-2.0.dmg`.
+1. Abre el instalador `Selva-API-2.1.dmg`.
 2. Arrastra **Selva API** a la carpeta **Applications**.
 3. Abre **Selva API** desde Applications (si macOS pide confirmación,
    pulsa **Abrir** una vez).
@@ -46,11 +46,14 @@ Eso instala el servicio con arranque automático al iniciar sesión
    y espera al servidor con reintentos).
 2. En **Proveedores**, pega **tus** API keys gratuitas. Se guardan
    cifradas en tu Llavero de macOS, nunca en el catálogo.
-3. Pulsa **Sincronizar catálogo** (o espera al ciclo automático de
-   4 horas): Selva retira los modelos que pasaron a pago y agrega
-   los nuevos gratis.
-4. En **Conexión**, pulsa **Conectar todos** para apuntar tus agentes
-   a Selva sin tocar tus otras cuentas.
+3. Selva consulta los catálogos al iniciar, al guardar una clave y cada
+   hora. Si el proveedor no publica precios verificables, no se presume
+   que un modelo sea gratuito. Las pruebas de chat y herramientas usan
+   mensajes sintéticos y consumen cuota.
+4. Selva revisa agentes y disponibilidad de OpenRouter cada 10 minutos.
+   Si un agente conserva una lista en memoria, vuelve a abrirlo.
+5. APINEX requiere una clave y cuota propias. Solo aparecen modelos
+   [PROMO] comprobados, hasta dos nuevos por ciclo. No participan en Auto.
 
 ## Qué NO incluye este paquete
 

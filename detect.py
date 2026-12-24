@@ -82,7 +82,7 @@ def classify(item, provider_id=""):
         return "GRATIS"
     if item.get("is_free") is False:
         return "PAGO"
-    if model_id.endswith(":free") or model_id.endswith("-free"):
+    if provider_id in ("openrouter","opencode","kilo") and model_id.endswith((":free", "-free")):
         return "GRATIS"
     if provider_id in ("opencode", "fortytwo", "openrouter"):
         return "PAGO"
@@ -221,13 +221,16 @@ def discover(base_url, token=None, existing=None, provider_id="", include_paid=F
         rows = data.get("result") if isinstance(data, dict) else None
     if not isinstance(rows, list):
         raise ValueError("Catálogo no reconocido")
-    models, seen, updates = [], set(), []
+    models, seen, updates, unavailable = [], set(), [], []
     for item in rows:
         if not isinstance(item, dict):
             continue
         try:
             model_id = item.get("id") or item.get("name")
             if not isinstance(model_id, str) or not model_id or model_id in seen:
+                continue
+            if item.get("active") is False or str(item.get("status","")).lower() in ("disabled","retired","inactive","offline"):
+                unavailable.append(model_id.removeprefix("models/"))
                 continue
             mtype = item.get("type")
             if isinstance(mtype, str) and mtype.strip() and mtype.strip().lower() not in ("text", "chat", "llm", "language"):
@@ -275,4 +278,5 @@ def discover(base_url, token=None, existing=None, provider_id="", include_paid=F
     free.sort(key=lambda m: (-(m["context"] or 0), m["id"]))
     verify.sort(key=lambda m: (-(m["context"] or 0), m["id"]))
     paid.sort(key=lambda m: (-(m["context"] or 0), m["id"]))
-    return {"free": free, "verify": verify, "paid": paid, "updates": updates, "total": len(rows)}
+    return {"free": free, "verify": verify, "paid": paid, "updates": updates, "total": len(rows),
+            "unavailable":unavailable}
