@@ -468,6 +468,21 @@
             <div id="news-feed" class="news-feed"></div>
           </section>
 
+          <section class="block" aria-labelledby="yt-title">
+            <div class="block-head">
+              <div>
+                <h2 id="yt-title">Canales de YouTube que sigues</h2>
+                <p class="block-sub">Pega el enlace de un canal de YouTube o su @handle. Sus videos nuevos aparecen en Novedades; si YouTube bloquea el feed RSS, se lee la pagina publica del canal.</p>
+              </div>
+            </div>
+            <div class="yt-row">
+              <input id="yt-url" type="text" placeholder="https://youtube.com/@canal o @canal" aria-label="Enlace del canal de YouTube" autocomplete="off">
+              <button class="solid" type="button" id="yt-add">Añadir canal</button>
+            </div>
+            <p id="yt-status" class="block-sub" role="status"></p>
+            <ul id="yt-list" class="yt-list"></ul>
+          </section>
+
           <section class="block">
             <h2>Fuentes, foros y comunidades monitoreadas</h2>
             <div id="sources" class="sources-groups"></div>

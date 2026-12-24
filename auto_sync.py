@@ -27,6 +27,7 @@ from urllib.request import urlopen, Request
 from pathlib import Path
 
 import detect
+import health
 import probe_models
 
 ROOT = Path(__file__).resolve().parent
@@ -69,6 +70,8 @@ def endpoint_snapshot():
 def effective_model(pid, mid, meta, snapshot):
     if pid == "apinex" and (meta.get("pricing") != "promo" or
                             not (meta.get("capabilities") or {}).get("probed_at")):
+        return None
+    if health.availability_hidden(pid, mid):
         return None
     info = snapshot.get(mid) if pid == "openrouter" else None
     if not info:
@@ -207,8 +210,10 @@ def probe_added_models(catalog, summary, key_lookup, cap_per_provider=6, total_c
     for pid, result_info in summary["providers"].items():
         if pid == "apinex" or result_info.get("notes"):
             continue
+        now = time.time()
         candidates = [mid for mid,meta in providers[pid]["models"].items()
-                      if meta.get("probe_pending") and meta.get("pricing") == "verify"]
+                      if meta.get("probe_pending") and meta.get("pricing") == "verify"
+                      and now - meta.get("checked", 0) >= meta.get("probe_wait", 0)]
         if not candidates or budget <= 0:
             continue
         provider = providers.get(pid) or {}
@@ -240,6 +245,8 @@ def probe_added_models(catalog, summary, key_lookup, cap_per_provider=6, total_c
             note = {"model": pid + "/" + mid, "verdict": verdict, "error": result["error"]}
             if verdict == "free":
                 entry.pop("probe_pending",None)
+                entry.pop("probe_wait",None)
+                health.clear_availability(pid, mid)
                 entry["pricing"] = "free"
                 entry["enabled"] = True
                 entry["name"] = display_name("free", display, provider.get("name", pid), ctx)
@@ -247,6 +254,8 @@ def probe_added_models(catalog, summary, key_lookup, cap_per_provider=6, total_c
                                          "probed_at": _utc_now()}
             elif verdict == "free_no_tools":
                 entry.pop("probe_pending",None)
+                entry.pop("probe_wait",None)
+                health.clear_availability(pid, mid)
                 entry["pricing"] = "free"
                 entry["enabled"] = True
                 entry["name"] = display_name("free", display, provider.get("name", pid), ctx)
@@ -254,12 +263,14 @@ def probe_added_models(catalog, summary, key_lookup, cap_per_provider=6, total_c
                                          "probed_at": _utc_now()}
             elif verdict == "dead":
                 entry.pop("probe_pending",None)
+                entry.pop("probe_wait",None)
                 entry["runtime_retired"] = True
                 entry["pricing"] = "retired"
                 entry["enabled"] = False
                 entry["retired_reason"] = "sonda: " + str(result["error"])
             elif verdict == "credits":
                 entry.pop("probe_pending",None)
+                entry.pop("probe_wait",None)
                 entry["pricing"] = "credits"
                 entry["enabled"] = False
                 entry["name"] = display_name("credits", display, provider.get("name", pid), ctx)
@@ -267,6 +278,7 @@ def probe_added_models(catalog, summary, key_lookup, cap_per_provider=6, total_c
                 entry["enabled"] = False
                 entry["name"] = display_name("verify", display, provider.get("name", pid), ctx)
                 entry["probe_note"] = result["error"] or "sin respuesta OK"
+                entry["probe_wait"] = 120 if result["error"] in ("rate_limited","network","bad_response") else 1800
             probed.append(note)
             budget -= 1
             if budget <= 0 or result["error"] in ("rate_limited","auth","credits_or_payment"):
@@ -319,31 +331,47 @@ def _promo_sync(provider, key, result):
         if mid not in eligible and meta.get("pricing") != "retired":
             meta.update(pricing="retired", retired_reason="Fuera del catálogo promocional")
             result["retired"].append(mid)
-    # Probe only new/recovered candidates, at most four requests per cycle.
+    # Probe only new/recovered candidates, at most two models per cycle:
+    # each probe is two requests, so four requests at most, under APINEX's
+    # 5 requests per minute budget. Recovered promos go first.
     budget = 2
-    for mid in sorted(eligible, key=lambda m: (m != "free/deepseek-v4.1-flash", models.get(m,{}).get("checked",0))):
+    now = time.time()
+    order = lambda m: (not (models.get(m) or {}).get("runtime_retired"),
+                       (models.get(m) or {}).get("checked", 0), m != "free/deepseek-v4.1-flash")
+    for mid in sorted(eligible, key=order):
         item = eligible[mid]
-        meta = models.setdefault(mid, {"pricing":"verify"})
-        if meta.get("enabled") is False and not meta.get("runtime_retired"):
-            continue
-        if meta.get("pricing") != "promo" or not meta.get("capabilities",{}).get("probed_at"):
-            if not budget or time.time() - meta.get("checked",0) < 3600:
+        meta = models.setdefault(mid, {
+            "name": item["name"], "context": item["context"], "pricing": "verify",
+            "capabilities": {"modalities": item["modalities"]},
+        })
+        done = meta.get("pricing") == "promo" and (meta.get("capabilities") or {}).get("probed_at")
+        if not done:
+            if meta.get("enabled") is False and not meta.get("runtime_retired"):
+                continue
+            if meta.get("checked") and now - meta["checked"] < meta.get("probe_wait", 0):
+                continue
+            if not budget:
                 continue
             budget -= 1
-            meta["checked"] = int(time.time())
-            probe = probe_models.probe_model(APINEX,key,mid)
+            meta["checked"] = int(now)
+            probe = probe_models.probe_model(APINEX, key, mid)
             if not probe["chat"] or probe["error"]:
                 if probe["error"] in ("rate_limited","auth","credits_or_payment"):
                     budget = 0
+                meta["probe_wait"] = 120 if probe["error"] in (
+                    "rate_limited","network","bad_response",None) else 1800
                 continue
             meta.update(pricing="promo", enabled=True,
-                        capabilities={"tools":probe["tools"],"tools_declared":True,"probed_at":_utc_now()})
-            meta.pop("runtime_retired",None)
-            meta.pop("retired_reason",None)
+                        capabilities={"tools": probe["tools"], "tools_declared": True,
+                                      "probed_at": _utc_now(), "modalities": item["modalities"]})
+            for field in ("runtime_retired","retired_reason","retired_at","probe_wait","probe_note"):
+                meta.pop(field, None)
+            health.clear_availability("apinex", mid)
             result["added"].append(mid)
-        meta.update(name=item["name"],context=item["context"],
-                    workflows=detect.infer_workflows(mid,item["context"],meta["capabilities"]["tools"],"apinex"))
-        meta["capabilities"]["modalities"] = item["modalities"]
+        meta.update(name=item["name"], context=item["context"],
+                    workflows=detect.infer_workflows(
+                        mid, item["context"], (meta.get("capabilities") or {}).get("tools", False), "apinex"))
+        meta.setdefault("capabilities", {})["modalities"] = item["modalities"]
     return result
 
 
@@ -550,3 +578,93 @@ def auto_sync_if_due(catalog: dict, key_lookup, interval_seconds: int = 4 * 3600
     if not due:
         return None
     return reconcile_all(catalog, key_lookup)
+
+
+def _probe_ready(meta, now):
+    return not meta.get("checked") or now - meta["checked"] >= meta.get("probe_wait", 0)
+
+
+def pending_probe_ready(catalog, key_lookup, now=None):
+    """True when the fast lane (2 min) has a probe it can try now."""
+    now = time.time() if now is None else now
+    providers = catalog.get("providers") or {}
+    apinex = providers.get("apinex")
+    if apinex and apinex.get("enabled", True) and apinex.get("models"):
+        try:
+            has_key = bool(key_lookup("apinex"))
+        except Exception:
+            has_key = False
+        if has_key:
+            for meta in apinex["models"].values():
+                if meta.get("pricing") == "verify" or (
+                        meta.get("pricing") == "retired" and meta.get("runtime_retired")):
+                    if meta.get("enabled") is False and not meta.get("runtime_retired"):
+                        continue
+                    if _probe_ready(meta, now):
+                        return True
+    for pid, provider in providers.items():
+        if (pid == "apinex" or pid in LOCAL_RUNTIMES or pid in RETIRED_PROVIDERS
+                or pid in ADD_BLOCKED or provider.get("enabled") is False
+                or provider.get("tier") == "paid" or not provider.get("models")):
+            continue
+        base = provider.get("base_url") or ""
+        if not base or "{" in base:
+            continue
+        pending = [meta for meta in provider["models"].values()
+                   if meta.get("probe_pending") and meta.get("pricing") == "verify"]
+        if not pending:
+            continue
+        try:
+            if not key_lookup(pid):
+                continue
+        except Exception:
+            continue
+        if any(_probe_ready(meta, now) for meta in pending):
+            return True
+    return False
+
+
+def probe_pending(catalog, key_lookup):
+    """Fast lane: re-probe APINEX promos and pending verify models only.
+
+    Does not run full catalog discovery; the hourly cycle still does that.
+    """
+    summary = {"ran_at": _utc_now(), "run_status": "ok", "errors": 0, "providers": {}}
+    providers = catalog.get("providers") or {}
+    apinex = providers.get("apinex")
+    if apinex and apinex.get("enabled", True):
+        try:
+            keys = key_lookup("apinex")
+        except Exception:
+            keys = None
+        if isinstance(keys, str):
+            keys = [keys]
+        key = keys[0] if keys else None
+        if key:
+            result = {"provider": "apinex", "added": [], "retired": [], "kept": 0, "notes": []}
+            try:
+                summary["providers"]["apinex"] = _promo_sync(apinex, key, result)
+            except Exception as exc:
+                result["notes"].append("error: " + type(exc).__name__)
+                summary["providers"]["apinex"] = result
+                summary["errors"] += 1
+    for pid, provider in providers.items():
+        if (pid == "apinex" or provider.get("enabled") is False
+                or provider.get("tier") == "paid" or pid in LOCAL_RUNTIMES):
+            continue
+        has_pending = any(meta.get("probe_pending") and meta.get("pricing") == "verify"
+                          for meta in (provider.get("models") or {}).values())
+        if has_pending:
+            summary["providers"][pid] = {"provider": pid, "added": [], "retired": [],
+                                         "kept": 0, "notes": []}
+    try:
+        probe_added_models(catalog, summary, key_lookup, cap_per_provider=2, total_cap=3)
+    except Exception as exc:
+        summary["probe_notes"] = ["probe %s" % type(exc).__name__]
+    if summary["errors"] and summary["run_status"] == "ok":
+        summary["run_status"] = "partial"
+    try:
+        _audit(summary)
+    except Exception:
+        pass
+    return summary

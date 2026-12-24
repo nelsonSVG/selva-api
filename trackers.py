@@ -13,6 +13,7 @@ candidate /models endpoint:
 Results cache to trackers-cache.json for TRACKER_TTL_SECONDS. Keys are
 never involved here: this module is public-HTTP only.
 """
+from concurrent.futures import ThreadPoolExecutor
 import html as _html
 import json
 import re
@@ -120,7 +121,9 @@ def parse_tables(text):
 
 
 _BASE_URL_RE = re.compile(r"Base URL:\s*`([^`\s]+)`")
-_HEADING_LINK_RE = re.compile(r"^#{2,5}\s+(?:<a[^>]*>)?\[?([^\]\n<]{2,60})", re.M)
+# Heading with a provider name: tolerates an optional logo <img> before the
+# anchor (open-free-llm-api adds one) and plain [Name](...) markdown links.
+_HEADING_LINK_RE = re.compile(r"^#{2,6}\s+(?:<img[^>]*>\s*)?(?:<a[^>]*>)?\[?([^\]\n<]{2,60})", re.M)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 
@@ -165,6 +168,279 @@ def parse_base_urls(text):
         seen.add(key)
         rows.append({"name": name, "base_url": base_url, "quota": "", "notes": ""})
     return rows
+
+
+def _strip_md(value):
+    """Strip markdown/HTML wrappers and collapse whitespace."""
+    text = _html.unescape(str(value or ""))
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = text.replace("`", " ").replace("*", " ")
+    text = text.replace("\u2014", "-").replace("\u2013", "-")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _parse_size(value):
+    """'1M' -> 1000000, '262K' -> 262144, '128K' -> 128000. None if unknown."""
+    match = re.match(r"^\s*(\d+(?:\.\d+)?)\s*([KkMm])?\s*$", str(value or ""))
+    if not match:
+        return None
+    number = float(match.group(1))
+    unit = (match.group(2) or "").upper()
+    if unit == "M":
+        return int(number * 1_000_000)
+    if unit == "K":
+        return int(number * 1_000)
+    return int(number)
+
+
+def _first_href(cell):
+    match = re.search(r'href="(https?://[^"]+)"', str(cell or ""))
+    return _html.unescape(match.group(1)) if match else ""
+
+
+def parse_directory(text):
+    """Parse the provider directory table (Provider | Models | Access | Max Ctx | Modalities | API Key)."""
+    rows = {}
+    lines = text.splitlines()
+    header = None
+    for line in lines:
+        if not _TABLE_ROW.match(line):
+            header = None
+            continue
+        cells = _split_row(line)
+        if all(set(c) <= {"-", ":", " "} for c in cells if c):
+            continue
+        low = [_strip_md(c).lower() for c in cells]
+        if header is None:
+            has_provider = any("provider" in c for c in low)
+            has_models = any("model" in c for c in low)
+            has_access = any("access" in c for c in low)
+            has_ctx = any("max ctx" in c or "max context" in c or "context" in c for c in low)
+            if has_provider and has_models and (has_access or (has_ctx and any("key" in c for c in low))):
+                header = low
+            continue
+        if len(cells) != len(header):
+            continue
+        def col(*names):
+            for i, h in enumerate(header):
+                if any(n in h for n in names):
+                    return cells[i]
+            return ""
+        name = _strip_md(col("provider"))
+        if not name:
+            continue
+        modalities_raw = _strip_md(col("modalit"))
+        modalities = [m.strip() for m in re.split(r"[,/]", modalities_raw) if m.strip() and m.strip() != "-"]
+        models_raw = _strip_md(col("model"))
+        models_count = int(models_raw) if re.fullmatch(r"\d+", models_raw) else None
+        key_url = _first_href(col("api key", "key"))
+        max_ctx = _strip_md(col("max ctx", "context", "ctx"))
+        rows[name.lower()] = {
+            "name": name,
+            "models_total": models_count,
+            "access": _strip_md(col("access"))[:40],
+            "max_context": max_ctx[:20],
+            "max_context_tokens": _parse_size(max_ctx),
+            "modalities": modalities[:8],
+            "key_url": key_url,
+        }
+    return rows
+
+
+def _parse_model_rows(block):
+    """Parse a provider detail model table (Model ID | Context | Max Output | Modality | Rate Limit)."""
+    models = []
+    header = None
+    for line in block.splitlines():
+        if not _TABLE_ROW.match(line):
+            header = None
+            continue
+        cells = _split_row(line)
+        if all(set(c) <= {"-", ":", " "} for c in cells if c):
+            continue
+        low = [_strip_md(c).lower() for c in cells]
+        if header is None:
+            if any("model" in c for c in low) and any("context" in c for c in low):
+                header = low
+            continue
+        if len(cells) != len(header):
+            continue
+        def col(*names):
+            for i, h in enumerate(header):
+                if any(n in h for n in names):
+                    return cells[i]
+            return ""
+        id_idx = next((i for i, h in enumerate(header) if "model" in h), 0)
+        id_cell = cells[id_idx]
+        code = re.search(r"<code>([^<]+)</code>", id_cell)
+        model_id = _strip_md(code.group(1) if code else id_cell)
+        if not model_id or model_id == "-":
+            continue
+        context_raw = _strip_md(col("context", "ctx"))
+        max_out_raw = _strip_md(col("max output", "output"))
+        modality_raw = _strip_md(col("modalit"))
+        rate_raw = _strip_md(col("rate limit", "rate"))
+        model_url = _first_href(cells[0])
+        models.append({
+            "id": model_id[:120],
+            "context": context_raw[:16],
+            "context_tokens": _parse_size(context_raw),
+            "max_output": max_out_raw[:16],
+            "modalities": [m.strip() for m in re.split(r"[,/]", modality_raw) if m.strip() and m.strip() != "-"][:6],
+            "rate_limit": "" if rate_raw in ("", "-") else rate_raw[:48],
+            "url": model_url,
+        })
+    return models
+
+
+def parse_provider_details(text):
+    """Parse per-provider sections: heading, prose, Base URL, key link and model table."""
+    blocks = re.split(r"(?m)^(#{3,4})\s+(.*)$", text)
+    # [pre, hashes, title, body, hashes, title, body ...]
+    out = {}
+    for i in range(1, len(blocks) - 2, 3):
+        heading_raw = blocks[i + 1]
+        body = blocks[i + 2] or ""
+        name = _clean_heading(heading_raw)
+        if not name or len(name) < 2 or name.lower() in _GENERIC_HEADINGS:
+            continue
+        base_match = _BASE_URL_RE.search(body)
+        if not base_match:
+            continue
+        base_url = base_match.group(1).strip().rstrip("/")
+        base_url = base_url.replace("<ACCOUNT_ID>", "{ACCOUNT_ID}").replace("{account_id}", "{ACCOUNT_ID}")
+        if not base_url.startswith("https://"):
+            continue
+        before = body[:base_match.start()]
+        description = _strip_md(before)[:220]
+        key_url = ""
+        key_match = re.search(r'<a href="(https?://[^"]+)"[^>]*>\s*Get (?:API )?Key', body)
+        if key_match:
+            key_url = _html.unescape(key_match.group(1))
+        reference_url = _first_href(heading_raw)
+        models = _parse_model_rows(body)[:5]
+        extra_match = re.search(r"\+\s*(\d+)\s+more models", body)
+        extra = int(extra_match.group(1)) if extra_match else 0
+        rate_counts = {}
+        for model in models:
+            if model["rate_limit"]:
+                rate_counts[model["rate_limit"]] = rate_counts.get(model["rate_limit"], 0) + 1
+        rate_limit = max(rate_counts, key=rate_counts.get) if rate_counts else ""
+        out[name.lower()] = {
+            "name": name,
+            "base_url": base_url,
+            "description": description,
+            "key_url": key_url,
+            "reference_url": reference_url,
+            "models": models,
+            "extra_models": extra,
+            "rate_limit": rate_limit,
+        }
+    return out
+
+
+def parse_top_models(text):
+    """Parse the 'Top Free Models' table (Model | Provider | Context | Weekly Usage)."""
+    rows = []
+    header = None
+    for line in text.splitlines():
+        if not _TABLE_ROW.match(line):
+            header = None
+            continue
+        cells = _split_row(line)
+        if all(set(c) <= {"-", ":", " "} for c in cells if c):
+            continue
+        low = [_strip_md(c).lower() for c in cells]
+        if header is None:
+            if any("model" in c for c in low) and any("provider" in c for c in low) and any("usage" in c for c in low):
+                header = low
+            continue
+        if len(cells) != len(header):
+            continue
+        def col(*names):
+            for i, h in enumerate(header):
+                if any(n in h for n in names):
+                    return cells[i]
+            return ""
+        name = _strip_md(col("model"))
+        provider = _strip_md(col("provider"))
+        if not name or not provider:
+            continue
+        context_raw = _strip_md(col("context", "ctx"))
+        rows.append({
+            "name": name[:80],
+            "provider": provider[:40],
+            "context": context_raw[:16],
+            "context_tokens": _parse_size(context_raw),
+            "weekly_usage": _strip_md(col("usage"))[:24],
+            "url": _first_href(col("model")),
+        })
+    return rows[:12]
+
+
+def _merge_meta(name, base_url, details_by_name, details_by_base, directory):
+    detail = details_by_base.get(base_url.lower().rstrip("/")) if base_url else None
+    key = (name or "").strip().lower()
+    if detail is None:
+        detail = details_by_name.get(key)
+    direct = directory.get(key)
+    if direct is None and detail:
+        direct = directory.get(detail["name"].lower())
+    merged = {}
+    if direct:
+        merged.update({
+            "models_total": direct.get("models_total"),
+            "access": direct.get("access", ""),
+            "max_context": direct.get("max_context", ""),
+            "max_context_tokens": direct.get("max_context_tokens"),
+            "modalities": direct.get("modalities") or [],
+            "key_url": direct.get("key_url", ""),
+        })
+    if detail:
+        models = detail.get("models") or []
+        total = merged.get("models_total")
+        if total is None and models:
+            total = len(models) + int(detail.get("extra_models") or 0)
+        merged.update({
+            "models_total": total,
+            "access": merged.get("access", ""),
+            "max_context": merged.get("max_context", "") or (models[0]["context"] if models else ""),
+            "max_context_tokens": merged.get("max_context_tokens") or (models[0]["context_tokens"] if models else None),
+            "modalities": merged.get("modalities") or (models[0]["modalities"] if models else []),
+            "key_url": merged.get("key_url") or detail.get("key_url", ""),
+            "description": detail.get("description", ""),
+            "reference_url": detail.get("reference_url", ""),
+            "rate_limit": detail.get("rate_limit", ""),
+            "extra_models": detail.get("extra_models", 0),
+            "models": models,
+        })
+    merged = {k: v for k, v in merged.items() if v not in (None, "", [], 0)}
+    return merged or None
+
+
+def _merge_meta_dicts(current, incoming):
+    """Merge two tracker metadata dicts, preferring the richer source.
+
+    The open-free directory carries reference URLs and full model tables, so
+    its fields win over prose-only notes from other lists.
+    """
+    out = dict(current or {})
+    incoming_pri = 2 if (incoming or {}).get("reference_url") else 1
+    current_pri = 2 if out.get("reference_url") else 1
+    incoming_wins = incoming_pri > current_pri
+    for key, value in (incoming or {}).items():
+        if value in (None, "", [], 0):
+            continue
+        if key == "models":
+            if incoming_wins or len(value) > len(out.get("models") or []):
+                out["models"] = value
+        elif key == "description":
+            if not out.get("description") or incoming_wins or len(value) > len(out.get("description") or ""):
+                out["description"] = value
+        elif incoming_wins or not out.get(key):
+            out[key] = value
+    return out
 
 
 def parse_links(text):
@@ -452,6 +728,104 @@ def _verify(base_url):
         return "sin respuesta", None
 
 
+def cached_meta_index():
+    """Read the last tracker cache and index provider metadata by host and name.
+
+    Read-only, no network: used to enrich Discover provider cards with the
+    directory details parsed from the community lists.
+    """
+    try:
+        cache = json.loads(CACHE_PATH.read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(cache, dict):
+        return {}
+    index = {}
+    for cand in cache.get("candidates") or []:
+        if not isinstance(cand, dict) or not isinstance(cand.get("meta"), dict):
+            continue
+        meta = cand["meta"]
+        host = _candidate_key(cand.get("base_url", ""))
+        name = str(cand.get("name") or "").strip().lower()
+        if host:
+            index.setdefault("host:" + host, meta)
+        if name:
+            index.setdefault("name:" + name, meta)
+    return index
+
+
+def meta_for(index, provider_id, name, base_url):
+    """Look up tracker metadata for a provider by host, name or provider id."""
+    if not index:
+        return None
+    host = _candidate_key(base_url or "")
+    for key in ("host:" + host,
+                "name:" + str(name or "").strip().lower(),
+                "name:" + str(provider_id or "").strip().lower()):
+        if key in index:
+            return index[key]
+    return None
+
+
+_STATUS_ORDER = {"catalogo publico": 0, "requiere clave": 1, "necesita account id": 2,
+                 "respuesta no reconocida": 3, "en el catalogo": 4,
+                 "sin API en esa ruta": 5, "sin respuesta": 6}
+
+
+def _api_like(base_url):
+    """True when the URL looks like an API base, not a docs or limits page."""
+    low = str(base_url or "").lower()
+    host = _host_of(low)
+    if "docs" in host:
+        return False
+    return host.startswith("api.") or any(part in low for part in ("/v1", "/v2", "/v4", "/openai"))
+
+
+def _candidate_rank(cand):
+    return (0 if cand.get("already_added") else 1,
+            _STATUS_ORDER.get(cand.get("status"), 9),
+            0 if _api_like(cand.get("base_url")) else 1,
+            0 if cand.get("meta") else 1)
+
+
+def _dedupe_candidates(candidates):
+    """Collapse same-name candidates from different lists into one card.
+
+    Community lists describe the same provider with different URLs (API base,
+    docs page, rate limits). Keep the best entry per name, already-added first,
+    then verification status, then an API-looking base; sources and metadata
+    are merged into the survivor.
+    """
+    grouped = {}
+    for cand in candidates:
+        key = re.sub(r"\s+", " ", str(cand.get("name") or "")).strip().lower()
+        if not key:
+            key = _candidate_key(cand.get("base_url", ""))
+        grouped.setdefault(key, []).append(cand)
+    out = []
+    for group in grouped.values():
+        if len(group) == 1:
+            out.append(group[0])
+            continue
+        group.sort(key=_candidate_rank)
+        winner = dict(group[0])
+        winner.setdefault("sources", [])
+        for loser in group[1:]:
+            for source_id in loser.get("sources") or []:
+                if source_id not in winner["sources"]:
+                    winner["sources"].append(source_id)
+            if loser.get("quota") and not winner.get("quota"):
+                winner["quota"] = loser["quota"]
+            if loser.get("notes") and not winner.get("notes"):
+                winner["notes"] = loser["notes"]
+            winner["meta"] = _merge_meta_dicts(winner.get("meta"), loser.get("meta"))
+            if loser.get("already_added"):
+                winner["already_added"] = True
+                winner["status"] = "en el catalogo"
+        out.append(winner)
+    return out
+
+
 def collect(catalog=None, verify=True, force=False):
     """Fetch trackers, merge candidates, mark already_added, verify ladder."""
     now = time.time()
@@ -473,7 +847,7 @@ def collect(catalog=None, verify=True, force=False):
                 known_urls.add(_candidate_key(base))
                 known_bases.setdefault(_root_domain(_host_of(base)), base.rstrip("/"))
 
-    sources, merged = [], {}
+    sources, merged, top_models = [], {}, []
     for spec in TRACKERS:
         entry = {"id": spec["id"], "label": spec["label"], "ok": False, "providers": 0}
         try:
@@ -484,6 +858,12 @@ def collect(catalog=None, verify=True, force=False):
                 if row["base_url"].lower().rstrip("/") not in seen_urls:
                     rows.append(row)
                     seen_urls.add(row["base_url"].lower().rstrip("/"))
+            directory = parse_directory(text)
+            details_by_name = parse_provider_details(text)
+            details_by_base = {d["base_url"].lower().rstrip("/"): d for d in details_by_name.values()}
+            source_top = parse_top_models(text)
+            if source_top and not top_models:
+                top_models = source_top
             seeds = []
             if len(rows) < 5:
                 seeds = parse_sections(text)
@@ -515,6 +895,9 @@ def collect(catalog=None, verify=True, force=False):
                 })
                 if spec["id"] not in cand["sources"]:
                     cand["sources"].append(spec["id"])
+                meta = _merge_meta(row["name"], row["base_url"], details_by_name, details_by_base, directory)
+                if meta:
+                    cand["meta"] = _merge_meta_dicts(cand.get("meta"), meta)
                 if row.get("quota") and not cand.get("quota"):
                     cand["quota"] = row["quota"]
                 if row.get("notes") and not cand.get("notes"):
@@ -530,30 +913,35 @@ def collect(catalog=None, verify=True, force=False):
         sources.append(entry)
 
     candidates = []
+    to_verify = []
     for cand in merged.values():
         cand["already_added"] = _candidate_key(cand["base_url"]) in known_urls
-        if verify and not cand["already_added"]:
+        if cand["already_added"]:
+            cand["status"] = "en el catalogo"
+        elif verify:
             if cand.get("resolved_status"):
-                cand["status"] = cand["resolved_status"]
-                cand.pop("resolved_status", None)
-                candidates.append(cand)
-                continue
-            status, count = _verify(cand["base_url"])
+                cand["status"] = cand.pop("resolved_status")
+            else:
+                to_verify.append(cand)
+        candidates.append(cand)
+    if to_verify:
+        # Lightweight unauthenticated /models probes; six at a time keeps a
+        # manual refresh under a minute instead of four.
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            statuses = list(pool.map(lambda c: _verify(c["base_url"]), to_verify))
+        for cand, (status, count) in zip(to_verify, statuses):
             cand["status"] = status
             if isinstance(count, int):
                 cand["public_models"] = count
-        elif cand["already_added"]:
-            cand["status"] = "en el catalogo"
-        candidates.append(cand)
 
-    order = {"catalogo publico": 0, "requiere clave": 1, "necesita account id": 2,
-             "respuesta no reconocida": 3, "en el catalogo": 4,
-             "sin API en esa ruta": 5, "sin respuesta": 6}
+    candidates = _dedupe_candidates(candidates)
     candidates = [c for c in candidates if c.get("status") != "pagina web, no API"]
     candidates.sort(key=lambda c: (1 if c.get("already_added") else 0,
-                                   order.get(c.get("status"), 9), c["name"].lower()))
+                                   _STATUS_ORDER.get(c.get("status"), 9), c["name"].lower()))
     result = {"generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
               "generated_ts": now, "sources": sources, "candidates": candidates}
+    if top_models:
+        result["top_models"] = top_models
     try:
         tmp = CACHE_PATH.with_name(".trackers-cache.tmp")
         tmp.write_text(json.dumps(result, ensure_ascii=False, indent=1))

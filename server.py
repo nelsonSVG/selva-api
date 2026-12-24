@@ -26,6 +26,7 @@ import chatgpt_plan as plan
 import control
 import detect
 import discover_radar
+import youtube_channels
 import trackers
 import hardware
 import health
@@ -36,6 +37,7 @@ import routing
 
 ROOT = Path(__file__).resolve().parent
 CATALOG_PATH = control.CATALOG_PATH
+SESSION_PATH = ROOT / "sessions.json"
 PORT = int(os.environ.get("SELVA_PORT", "8768"))
 ALLOW_PROXY = os.environ.get("SELVA_ALLOW_PROXY") == "1"
 
@@ -324,6 +326,29 @@ def reload_catalog():
     INDEX, BY_MODEL = build_index(CATALOG)
 
 
+def _session_digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _load_sessions() -> list:
+    """Session hashes persisted across service restarts. Never raw tokens."""
+    try:
+        rows = json.loads(SESSION_PATH.read_text())
+        return [str(h) for h in rows if isinstance(h, str)][-64:] if isinstance(rows, list) else []
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def _save_sessions(hashes: list) -> None:
+    try:
+        temp = SESSION_PATH.with_name(".sessions.json.tmp")
+        temp.write_text(json.dumps(list(hashes)[-64:]) + "\n")
+        os.chmod(temp, 0o600)
+        temp.replace(SESSION_PATH)
+    except OSError:
+        pass
+
+
 def _mark_retired(catalog, provider_id, model_id, reason):
     """Mark one catalog model as retired. Pure: mutates the dict it receives.
 
@@ -518,7 +543,9 @@ class Handler(BaseHTTPRequestHandler):
             with self.server.session_lock:
                 if len(self.server.sessions) >= 64:
                     self.server.sessions.pop(0)
-                self.server.sessions.append(token)
+                self.server.sessions.append(_session_digest(token))
+                if getattr(self.server, "persist_sessions", False):
+                    _save_sessions(self.server.sessions)
             if ALLOW_PROXY and self.headers.get("X-Forwarded-Proto") == "https":
                 cookie_flags = "HttpOnly; SameSite=None; Secure; Path=/"
             elif ALLOW_PROXY:
@@ -552,8 +579,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             jar = cookies.SimpleCookie(self.headers.get("Cookie", ""))
             value = jar["selva_api_session"].value
+            digest = _session_digest(value)
             with self.server.session_lock:
-                return any(secrets.compare_digest(value, token) for token in self.server.sessions)
+                return any(secrets.compare_digest(digest, token) for token in self.server.sessions)
         except (KeyError, cookies.CookieError):
             return False
 
@@ -779,6 +807,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, {"error": "Sesión local requerida"})
             force = "refresh=1" in self.path
             return self._send(200, discover_radar.fetch_news(CATALOG, force=force))
+        if self.path == "/api/youtube/channels":
+            if not self._session_ok():
+                return self._send(403, {"error": "Sesión local requerida"})
+            return self._send(200, {"channels": youtube_channels.public_list()})
         if self.path == "/api/novedades" or self.path.startswith("/api/novedades?"):
             if not self._session_ok():
                 return self._send(403, {"error": "Sesión local requerida"})
@@ -1203,6 +1235,24 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/news":
             return self._send(200, discover_radar.fetch_news(CATALOG, force=bool(payload.get("refresh"))))
 
+        if self.path == "/api/youtube/channels":
+            try:
+                info, added = youtube_channels.add(payload.get("url"), payload.get("name"))
+            except ValueError as error:
+                return self._send(400, {"error": str(error)})
+            discover_radar.invalidate_news()
+            return self._send(200, {"ok": True, "added": added, "channel": info,
+                                    "channels": youtube_channels.public_list()})
+
+        if self.path == "/api/youtube/channels/remove":
+            target = payload.get("target") or payload.get("channel_id") or payload.get("url") or ""
+            removed = youtube_channels.remove(target)
+            if not removed:
+                return self._send(404, {"error": "Canal no encontrado entre los personalizados"})
+            discover_radar.invalidate_news()
+            return self._send(200, {"ok": True, "removed": removed.get("name"),
+                                    "channels": youtube_channels.public_list()})
+
         if self.path == "/api/settings":
             _STATE_CACHE[1] = None
             allow_paid = payload.get("allow_paid_fallback")
@@ -1465,8 +1515,11 @@ class Handler(BaseHTTPRequestHandler):
                     _log(f"  ERR route={candidate['alias']} code={error.code}")
                     quota_hit = health.looks_like_quota(raw)
                     auth_dead = health.looks_like_auth_dead(raw)
-                    model_gone = ((error.code == 404 and health.looks_like_model_gone(raw))
-                                  or (error.code == 402 and candidate["provider"] == "apinex"))
+                    # APINEX promo endpoints answer transient 402/404 under
+                    # load. Retire them only when the public promo catalog
+                    # drops them (auto_sync._promo_sync), never on one request.
+                    model_gone = (error.code == 404 and health.looks_like_model_gone(raw)
+                                  and candidate["provider"] != "apinex")
                     retry_after = None
                     try:
                         ra_value = error.headers.get("Retry-After") if error.headers else None
@@ -1556,7 +1609,16 @@ class Handler(BaseHTTPRequestHandler):
             if started:
                 self.close_connection = True
                 return
-            code = exc.code if isinstance(exc,HTTPError) else 401 if isinstance(exc,PermissionError) else 400 if isinstance(exc,(KeyError,TypeError,ValueError)) else 502
+            if isinstance(exc, plan.LimitReached):
+                code = 429
+            elif isinstance(exc, HTTPError):
+                code = exc.code
+            elif isinstance(exc, PermissionError):
+                code = 401
+            elif isinstance(exc, (KeyError, TypeError, ValueError)):
+                code = 400
+            else:
+                code = 502
             if isinstance(exc,HTTPError):
                 exc.close()
             message = {429:"Límite de ChatGPT alcanzado.",401:"Vuelve a conectar ChatGPT.",
@@ -1627,6 +1689,7 @@ def build_novedades(force: bool = False) -> dict:
             "generated_at": tracker_data.get("generated_at"),
             "sources": tracker_data.get("sources") or [],
             "candidates": (tracker_data.get("candidates") or [])[:40],
+            "top_models": (tracker_data.get("top_models") or [])[:12],
         },
         "findings": findings,
     }
@@ -1770,6 +1833,20 @@ def _reconcile_cycle() -> dict | None:
     return summary
 
 
+def _pending_probe_cycle():
+    global CATALOG, INDEX, BY_MODEL
+    original = copy.deepcopy(CATALOG)
+    work = copy.deepcopy(original)
+    summary = auto_sync.probe_pending(work, _model_key_lookup)
+    _commit_providers(original["providers"], work["providers"])
+    return summary
+
+
+def _run_pending_probe_once():
+    with _cycle_lock:
+        return _pending_probe_cycle()
+
+
 def _auto_sync_due(interval_seconds: int) -> bool:
     try:
         state = json.loads(auto_sync.STATE_PATH.read_text())
@@ -1814,15 +1891,61 @@ def _start_agent_connect_background() -> None:
     threading.Thread(target=loop, daemon=True, name="selva-agent-connect").start()
 
 
-def _start_auto_sync_background(interval_seconds: int = 3600) -> None:
+def _start_availability_background() -> None:
+    """Keep /v1/models honest: hide models that stop answering.
+
+    A bounded batch every minute, pacing requests, records a minimal chat
+    probe and hides hard failures (model gone, auth dead, no credit, blocked)
+    until a later probe succeeds. Transient errors never hide a model.
+    """
     def loop() -> None:
+        time.sleep(20)
         while True:
             try:
-                _sync_requested.clear()
-                _run_auto_sync_once()
+                before = {}
+                catalog = CATALOG
+                due = health.availability_due(catalog, _model_key_lookup)
+                for pid, mid, provider, key in due[:8]:
+                    before[pid + "/" + mid] = health.availability_hidden(pid, mid)
+                probed = health.availability_batch(catalog, _model_key_lookup, limit=8, pace=1.5)
+                changed = False
+                for alias, _ in probed:
+                    pid, _, mid = alias.partition("/")
+                    if before.get(alias, health.availability_hidden(pid, mid)) != health.availability_hidden(pid, mid):
+                        changed = True
+                if changed:
+                    reload_catalog()
+                    _schedule_agent_sync(5.0)
             except Exception as exc:
-                print("Catalog sync:", type(exc).__name__, flush=True)
-            _sync_requested.wait(interval_seconds)
+                print("Availability:", type(exc).__name__, flush=True)
+            time.sleep(60)
+
+    threading.Thread(target=loop, daemon=True, name="selva-availability").start()
+
+
+def _start_auto_sync_background(interval_seconds: int = 3600) -> None:
+    def loop() -> None:
+        next_full = 0.0
+        while True:
+            if _sync_requested.is_set() or time.time() >= next_full:
+                _sync_requested.clear()
+                try:
+                    _run_auto_sync_once()
+                except Exception as exc:
+                    print("Catalog sync:", type(exc).__name__, flush=True)
+                next_full = time.time() + interval_seconds
+            # Fast lane: pending promos or new free models are probed every
+            # 2 minutes instead of waiting for the next hourly discovery.
+            if auto_sync.pending_probe_ready(CATALOG, _model_key_lookup):
+                _sync_requested.wait(120)
+                if _sync_requested.is_set():
+                    continue
+                try:
+                    _run_pending_probe_once()
+                except Exception as exc:
+                    print("Pending probe:", type(exc).__name__, flush=True)
+                continue
+            _sync_requested.wait(max(0.0, next_full - time.time()))
 
     threading.Thread(target=loop, daemon=True, name="selva-auto-sync").start()
 
@@ -1841,8 +1964,11 @@ def main():
     args, _ = parser.parse_known_args()
     server = make_server(args.port)
     server.sync_enabled = True
+    server.sessions = _load_sessions()
+    server.persist_sessions = True
     threading.Thread(target=providers_with_keys, daemon=True, name="selva-avail-warm").start()
     _start_agent_connect_background()
+    _start_availability_background()
     _start_auto_sync_background()
     print(f"Selva API: http://127.0.0.1:{server.server_port}", flush=True)
     try:

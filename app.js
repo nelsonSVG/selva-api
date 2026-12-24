@@ -30,6 +30,8 @@ const state = {
   newsData: null,
   newsCategory: "all",
   newsCategories: [],
+  youtubeLoaded: false,
+  youtubeChannels: [],
   novedadesLoaded: false,
   novedadesLoading: false,
   novedadesData: null,
@@ -655,6 +657,7 @@ function switchView(viewId) {
     if (!state.novedadesLoaded && !state.novedadesLoading) {
       loadNovedades(false);
     }
+    if (!state.youtubeLoaded) loadYoutubeChannels();
   }
   if (viewId === "hardware" && !state.hardwareLoaded && !state.hardwareLoading) {
     loadHardware(false);
@@ -695,13 +698,19 @@ function askConfirm({ title, message, confirmLabel = "Confirmar" }) {
   });
 }
 
-async function postResult(path, payload) {
+async function postResult(path, payload, retried = false) {
   try {
     const response = await fetch(path, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Selva-Request": "1" },
       body: JSON.stringify(payload),
     });
+    // A restarted local service forgets in-memory sessions. Renew the
+    // cookie once and repeat instead of failing the button silently.
+    if (response.status === 403 && !retried) {
+      await fetch("/", { cache: "no-store" });
+      return postResult(path, payload, true);
+    }
     let body = {};
     try {
       body = await response.json();
@@ -1004,8 +1013,14 @@ async function planAction(action) {
   buttons.forEach(b => b.disabled = true);
   const status = $("#plan-status");
   try {
+    if (action === "login") status.textContent = "Abriendo la autorización de ChatGPT en tu navegador…";
     const result = await postResult("/api/chatgpt/" + action, {});
     if (!result.ok) {
+      if (result.status === 403 && action !== "status") {
+        status.textContent = "La sesión del panel expiró. Recargando…";
+        setTimeout(() => location.reload(), 600);
+        return;
+      }
       status.textContent = result.error;
       return;
     }
@@ -2323,6 +2338,14 @@ function renderDiscoverProviders() {
     card.append(head);
     const noteText = state.lang === "en" ? (prov.free_note_en || prov.free_note) : prov.free_note;
     card.append(el("p", "disc-prov-note", noteText || ""));
+    const trackerMeta = prov.tracker || {};
+    const trackerBits = [];
+    if (trackerMeta.models_total) trackerBits.push(`${trackerMeta.models_total} modelos en tracker`);
+    if (trackerMeta.max_context) trackerBits.push(`ctx ${trackerMeta.max_context}`);
+    if (trackerMeta.access) trackerBits.push(`acceso: ${trackerMeta.access}`);
+    if (trackerMeta.rate_limit) trackerBits.push(trackerMeta.rate_limit);
+    if ((trackerMeta.modalities || []).length) trackerBits.push(trackerMeta.modalities.join(", "));
+    if (trackerBits.length) card.append(el("span", "nov-note", trackerBits.join(" · ")));
 
     if (offered.length) {
       const preview = el("div", "disc-prov-models-preview");
@@ -2727,6 +2750,85 @@ $("#run-discover").addEventListener("click", () => {
 
 $("#refresh-news").addEventListener("click", () => loadNews(true));
 
+async function loadYoutubeChannels() {
+  try {
+    const response = await fetch("/api/youtube/channels", { headers: { Accept: "application/json" } });
+    if (!response.ok) return;
+    const data = await response.json();
+    state.youtubeChannels = data.channels || [];
+    state.youtubeLoaded = true;
+    renderYoutubeChannels();
+  } catch {
+    /* keep previous list */
+  }
+}
+
+function renderYoutubeChannels() {
+  const list = $("#yt-list");
+  if (!list) return;
+  list.replaceChildren();
+  for (const ch of state.youtubeChannels) {
+    const item = document.createElement("li");
+    const info = document.createElement("span");
+    const link = document.createElement("a");
+    link.href = ch.url || "#";
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = ch.name || ch.handle || ch.channel_id;
+    info.append(link);
+    if (ch.handle) info.append(" ", el("small", "", ch.handle));
+    if (!ch.custom) info.append(" ", el("small", "", " · incluido"));
+    item.append(info);
+    if (ch.custom) {
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "ghost";
+      del.textContent = "Quitar";
+      del.addEventListener("click", async () => {
+        const res = await postResult("/api/youtube/channels/remove", { channel_id: ch.channel_id });
+        if (!res.ok) {
+          $("#yt-status").textContent = res.error || "No se pudo quitar el canal";
+          return;
+        }
+        state.youtubeChannels = res.data.channels || [];
+        renderYoutubeChannels();
+        $("#yt-status").textContent = `Canal quitado: ${res.data.removed || ""}`;
+        loadNews(true);
+      });
+      item.append(del);
+    }
+    list.append(item);
+  }
+}
+
+if ($("#yt-add")) {
+  $("#yt-add").addEventListener("click", async () => {
+    const input = $("#yt-url");
+    const status = $("#yt-status");
+    const value = (input.value || "").trim();
+    if (!value) {
+      status.textContent = "Pega el enlace o @handle del canal";
+      return;
+    }
+    const btn = $("#yt-add");
+    btn.disabled = true;
+    status.textContent = "Buscando el canal en YouTube…";
+    const res = await postResult("/api/youtube/channels", { url: value });
+    btn.disabled = false;
+    if (!res.ok) {
+      status.textContent = res.error || "No se pudo añadir el canal";
+      return;
+    }
+    input.value = "";
+    state.youtubeChannels = res.data.channels || [];
+    renderYoutubeChannels();
+    status.textContent = res.data.added
+      ? `Canal añadido: ${res.data.channel.name}. Sus videos nuevos apareceran al actualizar Novedades.`
+      : `Ese canal ya estaba en la lista: ${res.data.channel.name}.`;
+    if (res.data.added) loadNews(true);
+  });
+}
+
 function novStatusClass(status) {
   if (status === "catalogo publico") return "free";
   if (status === "en el catalogo") return "added";
@@ -2783,6 +2885,32 @@ function renderNovedades() {
   }
   syncWrap.append(syncLine);
 
+  const topModels = (data.trackers && data.trackers.top_models) || [];
+  if (topModels.length) {
+    const top = el("article", "disc-prov-card");
+    const topHead = el("div", "disc-prov-head");
+    const topText = el("div");
+    topText.append(el("strong", "", "Top modelos gratis por uso semanal"));
+    topText.append(el("span", "disc-prov-kicker free", "freellm.net · referencia"));
+    topHead.append(topText);
+    top.append(topHead);
+    const topList = el("ul", "nov-list");
+    for (const model of topModels.slice(0, 8)) {
+      const li = el("li");
+      const link = el("a", "nov-link", model.name);
+      const url = safeHttpsUrl(model.url);
+      if (url) {
+        link.href = url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+      }
+      li.append(link, el("span", "nov-note", ` · ${model.provider} · ${model.context || "ctx n/d"} · ${model.weekly_usage || ""}`));
+      topList.append(li);
+    }
+    top.append(topList);
+    provWrap.append(top);
+  }
+
   const candidates = (data.trackers && data.trackers.candidates) || [];
   if (!candidates.length) {
     provWrap.append(el("p", "empty-box", "Sin candidatos de trackers todavía."));
@@ -2798,6 +2926,52 @@ function renderNovedades() {
       card.append(head);
       card.append(el("code", "nov-url", cand.base_url));
       if (cand.notes) card.append(el("span", "nov-note", cand.notes));
+      const meta = cand.meta || {};
+      const bits = [];
+      if (meta.models_total) bits.push(`${meta.models_total} modelos`);
+      if (meta.max_context) bits.push(`ctx ${meta.max_context}`);
+      if (meta.access) bits.push(`acceso: ${meta.access}`);
+      if (meta.rate_limit) bits.push(meta.rate_limit);
+      if ((meta.modalities || []).length) bits.push(meta.modalities.join(", "));
+      if (bits.length) card.append(el("span", "nov-note", bits.join(" · ")));
+      if (meta.description) card.append(el("span", "nov-note", meta.description));
+      if ((meta.models || []).length) {
+        const list = el("ul", "nov-list");
+        for (const model of meta.models.slice(0, 4)) {
+          const parts = [model.id];
+          if (model.context) parts.push("ctx " + model.context);
+          if (model.max_output) parts.push("salida " + model.max_output);
+          if ((model.modalities || []).length) parts.push(model.modalities.join(", "));
+          if (model.rate_limit) parts.push(model.rate_limit);
+          const li = el("li");
+          const url = safeHttpsUrl(model.url);
+          if (url) {
+            const link = el("a", "nov-link", model.id);
+            link.href = url;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            li.append(link);
+            parts.shift();
+            li.append(el("span", "nov-note", " · " + parts.join(" · ")));
+          } else {
+            li.textContent = parts.join(" · ");
+          }
+          list.append(li);
+        }
+        if (meta.extra_models) list.append(el("li", "nov-note", `+${meta.extra_models} modelos más en la referencia`));
+        card.append(list);
+      }
+      const metaLinks = el("div", "nov-links");
+      for (const [label, raw] of [["Obtener clave", meta.key_url], ["Referencia", meta.reference_url]]) {
+        const url = safeHttpsUrl(raw);
+        if (!url) continue;
+        const a = el("a", "nov-link", label);
+        a.href = url;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        metaLinks.append(a);
+      }
+      if (metaLinks.childNodes.length) card.append(metaLinks);
       const sources = (cand.sources || []).join(", ");
       if (sources) card.append(el("span", "nov-note", "Fuente: " + sources));
       provWrap.append(card);

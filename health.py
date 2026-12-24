@@ -327,3 +327,213 @@ def start_background_check(catalog, key_lookup, interval=6 * 60 * 60):
     timer.daemon = True
     timer.start()
     return timer
+
+
+# ---------------------------------------------------------------------------
+# Model availability (proactive "does it actually answer?" checks)
+#
+# A model listed by a provider catalog can still be dead (for example a
+# free route whose upstream returns 404). A minimal chat probe marks it
+# unavailable so it disappears from /v1/models, the panel and every agent
+# configuration until a later probe answers again.
+# ---------------------------------------------------------------------------
+
+AVAILABILITY_PATH = ROOT / "availability.json"
+AVAILABILITY_HARD = {"missing", "auth", "no_credit", "blocked"}
+AVAILABILITY_OK_INTERVAL = 6 * 3600
+AVAILABILITY_DOWN_INTERVAL = 1800
+AVAILABILITY_TRANSIENT_INTERVAL = 900
+_avail_cache = {"sig": None, "data": {}}
+_avail_lock = threading.Lock()
+
+
+def load_availability():
+    try:
+        st = AVAILABILITY_PATH.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {}
+    cached = _avail_cache.get("data")
+    if _avail_cache.get("sig") == sig and cached is not None:
+        return cached
+    try:
+        data = json.loads(AVAILABILITY_PATH.read_text())
+    except (OSError, ValueError, TypeError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    _avail_cache["sig"] = sig
+    _avail_cache["data"] = data
+    return data
+
+
+def _save_availability(data):
+    temp = AVAILABILITY_PATH.with_name(".availability.json.tmp")
+    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    temp.replace(AVAILABILITY_PATH)
+    try:
+        st = AVAILABILITY_PATH.stat()
+        _avail_cache["sig"] = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        _avail_cache["sig"] = None
+    _avail_cache["data"] = dict(data)
+
+
+def availability_hidden(provider_id, model_id):
+    state = load_availability().get(provider_id + "/" + model_id)
+    return isinstance(state, dict) and state.get("status") in AVAILABILITY_HARD
+
+
+def record_availability(provider_id, model_id, result):
+    alias = provider_id + "/" + model_id
+    with _avail_lock:
+        data = dict(load_availability())
+        data[alias] = {**result, "provider": provider_id}
+        try:
+            _save_availability(data)
+        except OSError:
+            pass
+
+
+def clear_availability(provider_id, model_id):
+    alias = provider_id + "/" + model_id
+    with _avail_lock:
+        data = load_availability()
+        if alias not in data:
+            return
+        data = dict(data)
+        data.pop(alias, None)
+        try:
+            _save_availability(data)
+        except OSError:
+            pass
+
+
+def _availability_post(base_url, key, model_id, tools=False):
+    if tools:
+        body = {"model": model_id, "max_tokens": 64,
+                "messages": [{"role": "user", "content": "Call echo with value OK."}],
+                "tools": [{"type": "function", "function": {
+                    "name": "echo", "description": "Echo a value",
+                    "parameters": {"type": "object", "properties": {"value": {"type": "string"}},
+                                   "required": ["value"]}}}]}
+    else:
+        body = {"model": model_id, "max_tokens": 16,
+                "messages": [{"role": "user", "content": "Reply with OK."}]}
+    headers = {"Content-Type": "application/json", "Accept": "application/json",
+               "User-Agent": "SelvaAPI/2.2"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    request = Request(base_url.rstrip("/") + "/chat/completions",
+                      data=json.dumps(body).encode(), headers=headers)
+    started = time.monotonic()
+    raw, http = b"", 0
+    try:
+        with urlopen(request, timeout=45) as response:
+            response.read(65536)
+            http = response.status
+    except HTTPError as error:
+        http = error.code
+        try:
+            raw = error.read(4096)
+        except OSError:
+            pass
+    except (URLError, TimeoutError, OSError):
+        http = 0
+    ms = int((time.monotonic() - started) * 1000)
+    if http == 200:
+        kind = "ok"
+    elif http == 404:
+        # An HTML 404 is usually a wrong route (whole provider), not one model.
+        scope = (raw or b"").lstrip()[:1]
+        kind = "missing" if scope in (b"{", b"[") else "error"
+    elif http == 401:
+        kind = "auth"
+    elif http == 402:
+        kind = "no_credit"
+    elif http == 403:
+        kind = "rate_limited" if (raw and looks_like_quota(raw)) else "blocked"
+    elif http == 429:
+        kind = "rate_limited"
+    elif http in (400, 422):
+        kind = "bad_request"
+    elif http == 503:
+        kind = "overloaded"
+    elif http == 0:
+        kind = "timeout"
+    else:
+        kind = "error"
+    return {"status": kind, "http": http, "ms": ms, "ts": int(time.time()),
+            "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+
+
+def availability_probe(provider, model_id, key):
+    base_url = provider.get("base_url") or ""
+    result = _availability_post(base_url, key, model_id)
+    # Some free models are tool-only: a plain chat returns 400/422, but a
+    # minimal tool call succeeds. Keep them visible.
+    if result["http"] in (400, 422):
+        alt = _availability_post(base_url, key, model_id, tools=True)
+        if alt["http"] == 200:
+            return alt
+    return result
+
+
+def availability_due(catalog, key_lookup, now=None):
+    """Models whose availability probe is due, oldest check first."""
+    now = time.time() if now is None else now
+    states = load_availability()
+    out = []
+    for pid, provider in (catalog.get("providers") or {}).items():
+        if (not isinstance(provider, dict) or provider.get("enabled", True) is False
+                or pid in ("ollama", "lmstudio")):
+            continue
+        base = provider.get("base_url") or ""
+        if not base or "{" in base:
+            continue
+        try:
+            keys = key_lookup(pid)
+        except Exception:
+            keys = None
+        if isinstance(keys, str):
+            keys = [keys]
+        if not keys:
+            continue
+        key = keys[0]
+        for mid, meta in (provider.get("models") or {}).items():
+            # Only free/promo models: paid routes cost money to "check".
+            if (not isinstance(meta, dict) or meta.get("pricing") not in ("free", "promo")
+                    or meta.get("enabled", True) is False):
+                continue
+            state = states.get(pid + "/" + mid)
+            if isinstance(state, dict):
+                ts = state.get("ts") or 0
+                status = state.get("status")
+                if status == "ok":
+                    interval = AVAILABILITY_OK_INTERVAL
+                elif status in AVAILABILITY_HARD:
+                    interval = AVAILABILITY_DOWN_INTERVAL
+                else:
+                    interval = AVAILABILITY_TRANSIENT_INTERVAL
+                if ts and now - ts < interval:
+                    continue
+            out.append(((state or {}).get("ts", 0), pid, mid, provider, key))
+    out.sort(key=lambda row: (row[0], row[1], row[2]))
+    return [(pid, mid, provider, key) for _, pid, mid, provider, key in out]
+
+
+def availability_batch(catalog, key_lookup, limit=8, pace=1.5):
+    """Probe a bounded batch of models whose check is due.
+
+    Returns the list of (alias, result) probed. A hard failure (model gone,
+    auth dead, no credit, blocked) hides the model from listings until a
+    later probe answers again. Transient errors (timeout, rate limit) do not.
+    """
+    probed = []
+    for pid, mid, provider, key in availability_due(catalog, key_lookup)[:limit]:
+        result = availability_probe(provider, mid, key)
+        record_availability(pid, mid, result)
+        probed.append((pid + "/" + mid, result))
+        if pace:
+            time.sleep(pace)
+    return probed

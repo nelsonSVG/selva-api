@@ -29,3 +29,7 @@ trackers-cache.json
 backups/
 openrouter-health.json
 openrouter-health.tmp
+youtube-channels.json
+.availability.json.tmp
+availability.json
+sessions.json

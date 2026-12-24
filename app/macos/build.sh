@@ -50,7 +50,7 @@ STAGE="$APP_PATH/Contents/Resources/selva-api"
 mkdir -p "$STAGE"
 for f in server.py chatgpt_plan.py control.py detect.py discover_radar.py auto_sync.py probe_models.py \
          trackers.py profiles.py hardware.py health.py keychain.py logos.py routing.py \
-         connect_agents.py refresh_reasoning.py panel.html app.js styles.css \
+         youtube_channels.py connect_agents.py refresh_reasoning.py panel.html app.js styles.css \
          catalog.example.json radar-findings.json README.md INSTALL-SELVA.md PRIVACY.md; do
   if [ ! -f "$API_DIR/$f" ]; then
     printf "Error: falta %s\n" "$API_DIR/$f" >&2

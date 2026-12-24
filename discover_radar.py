@@ -18,6 +18,8 @@ from urllib.request import Request, urlopen
 import detect
 import hardware
 import logos
+import trackers
+import youtube_channels
 
 USER_AGENT = "SelvaAPI/1.0"
 _CACHE_LOCK = threading.Lock()
@@ -42,6 +44,8 @@ DISCOVERY_SOURCES = [
     {"name": "Matt Wolfe · AI Tools (YouTube)", "url": "https://www.youtube.com/@mreflow", "kind": "youtube", "group": "Canales de YouTube"},
     {"name": "Matthew Berman (YouTube)", "url": "https://www.youtube.com/@matthew_berman", "kind": "youtube", "group": "Canales de YouTube"},
     {"name": "AI Explained (YouTube)", "url": "https://www.youtube.com/@aiexplained-official", "kind": "youtube", "group": "Canales de YouTube"},
+    {"name": "Aleja Rivera (YouTube)", "url": "https://youtube.com/@alejavirivera", "kind": "youtube", "group": "Canales de YouTube"},
+    {"name": "La Inteligencia Artificial (YouTube)", "url": "https://youtube.com/@la_inteligencia_artificial", "kind": "youtube", "group": "Canales de YouTube"},
     {"name": "Reddit r/LocalLLaMA", "url": "https://www.reddit.com/r/LocalLLaMA/", "kind": "reddit", "group": "Foros y Reddit"},
     {"name": "Reddit r/ClaudeAI", "url": "https://www.reddit.com/r/ClaudeAI/", "kind": "reddit", "group": "Foros y Reddit"},
     {"name": "Reddit r/ArtificialInteligence", "url": "https://www.reddit.com/r/ArtificialInteligence/", "kind": "reddit", "group": "Foros y Reddit"},
@@ -510,6 +514,12 @@ def discover_all(catalog: dict | None = None, key_lookup=None, force: bool = Fal
             "already_added": pid in existing_providers,
             "models": spec["models"],
         })
+    tracker_index = trackers.cached_meta_index()
+    for provider in provider_candidates:
+        meta = trackers.meta_for(tracker_index, provider["id"], provider["name"], provider["base_url"])
+        if meta and (meta.get("models") or meta.get("models_total")
+                     or meta.get("modalities") or meta.get("max_context")):
+            provider["tracker"] = meta
     # Show not-yet-added free providers first, then verify/existing
     provider_candidates.sort(key=lambda p: (
         1 if p["already_added"] else 0,
@@ -816,6 +826,117 @@ def _fetch_xml_feed(url: str, source_name: str, default_category: str, limit: in
         return []
 
 
+def _walk_video_renderers(node, found, limit):
+    if len(found) >= limit * 3:
+        return
+    if isinstance(node, dict):
+        renderer = node.get("videoRenderer")
+        if isinstance(renderer, dict) and len(found) < limit * 3:
+            found.append(renderer)
+        lockup = node.get("lockupViewModel")
+        if isinstance(lockup, dict) and len(found) < limit * 3:
+            found.append({"_lockup": lockup})
+        for value in node.values():
+            _walk_video_renderers(value, found, limit)
+    elif isinstance(node, list):
+        for value in node:
+            _walk_video_renderers(value, found, limit)
+
+
+def _youtube_page_items(channel_id: str, source_name: str, default_category: str, limit: int = 2) -> list[dict]:
+    """Fallback when YouTube blocks the RSS feed: read the public /videos page."""
+    browser_ua = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                  "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36")
+    url = "https://www.youtube.com/channel/" + channel_id + "/videos"
+    try:
+        raw = _fetch_bytes(url, timeout=7, limit=2_000_000, headers={
+            "User-Agent": browser_ua, "Accept-Language": "es-ES,es;q=0.9,en;q=0.8"})
+        text = raw.decode("utf-8", "ignore")
+        match = re.search(r"ytInitialData\s*=\s*(\{.*?\});\s*</script>", text, re.S)
+        if not match:
+            return []
+        data = json.loads(match.group(1))
+    except Exception:
+        return []
+    renderers = []
+    _walk_video_renderers(data, renderers, limit)
+    out, seen = [], set()
+    now = time.time()
+    for renderer in renderers:
+        summary = ""
+        if "_lockup" in renderer:
+            lockup = renderer["_lockup"]
+            if lockup.get("contentType") != "LOCKUP_CONTENT_TYPE_VIDEO":
+                continue
+            vid = str(lockup.get("contentId") or "")
+            meta = (lockup.get("metadata") or {}).get("lockupMetadataViewModel") or {}
+            title = str((meta.get("title") or {}).get("content") or "")
+            parts = []
+            rows = (((meta.get("metadata") or {}).get("contentMetadataViewModel") or {})
+                    .get("metadataRows") or [])
+            for row in rows:
+                for part in (row.get("metadataParts") or []):
+                    text = ((part.get("text") or {}).get("content") or "").strip()
+                    if text:
+                        parts.append(text)
+            summary = " · ".join(parts[:2])
+        else:
+            vid = str(renderer.get("videoId") or "")
+            title_obj = renderer.get("title") or {}
+            title = ""
+            if isinstance(title_obj.get("runs"), list) and title_obj["runs"]:
+                title = "".join(str(r.get("text") or "") for r in title_obj["runs"])
+            elif title_obj.get("simpleText"):
+                title = str(title_obj["simpleText"])
+            snippet = renderer.get("descriptionSnippet") or renderer.get("detailedMetadataSnippets") or {}
+            if isinstance(snippet, dict):
+                runs = snippet.get("runs") or []
+                if runs:
+                    summary = "".join(str(r.get("text") or "") for r in runs)
+            elif isinstance(snippet, list) and snippet:
+                first = snippet[0] if isinstance(snippet[0], dict) else {}
+                runs = (first.get("snippetText") or {}).get("runs") or []
+                summary = "".join(str(r.get("text") or "") for r in runs)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{8,16}", vid) or vid in seen:
+            continue
+        seen.add(vid)
+        title = _strip_html(title, 120)
+        if not title:
+            continue
+        summary = _strip_html(summary, 200)
+        link = _safe_https_url("https://www.youtube.com/watch?v=" + vid)
+        if not link:
+            continue
+        cat = _categorize_news(title + " " + summary, default_category)
+        fallback = _cover_for(cat)
+        out.append({
+            "id": f"{source_name}-{vid}",
+            "category": cat,
+            "source": source_name,
+            "media_type": "YouTube",
+            "title": title,
+            "summary": summary or f"Video nuevo de {source_name}.",
+            "url": link,
+            "image": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+            "fallback_image": fallback,
+            "published_at": "",
+            "sort_ts": now - len(out) * 1800,
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _fetch_youtube_channel(channel: dict) -> list[dict]:
+    source_name = "YouTube · " + str(channel.get("name") or channel.get("channel_id"))
+    category = channel.get("category") or "genai_marketing"
+    feed = "https://www.youtube.com/feeds/videos.xml?channel_id=" + channel["channel_id"]
+    items = _fetch_xml_feed(feed, source_name, category, 2, "YouTube")
+    if items:
+        return items
+    return _youtube_page_items(channel["channel_id"], source_name, category, 2)
+
+
 def _fetch_github_ai_builds() -> list[dict]:
     """Fetch top recent open-source AI/creative builds from GitHub public search API."""
     url = "https://api.github.com/search/repositories?q=topic:ai+OR+topic:llm+stars:>2000&sort=updated&order=desc&per_page=4"
@@ -949,6 +1070,12 @@ def _localize_news_items(items: list[dict]) -> None:
         item["summary"] = item["summary_es"]
 
 
+def invalidate_news() -> None:
+    with _CACHE_LOCK:
+        _NEWS_CACHE["ts"] = 0.0
+        _NEWS_CACHE["data"] = None
+
+
 def fetch_news(catalog: dict | None = None, force: bool = False) -> dict:
     """Return magazine-ready AI releases, YouTube videos, Reddit/Gizmodo news, and GitHub builds."""
     now = time.monotonic()
@@ -968,10 +1095,8 @@ def fetch_news(catalog: dict | None = None, force: bool = False) -> dict:
         f_simon = pool.submit(_fetch_xml_feed, "https://simonwillison.net/atom/everything/", "Simon Willison · AI", "vibecoding", 4, "Blog")
         f_gizmodo = pool.submit(_fetch_xml_feed, "https://gizmodo.com/tech/artificial-intelligence/feed", "Gizmodo · IA", "genai_marketing", 3, "Revista")
         f_reddit_llama = pool.submit(_fetch_xml_feed, "https://www.reddit.com/r/LocalLLaMA/top/.rss?t=week", "Reddit · r/LocalLLaMA", "free_models", 3, "Foro")
-        f_yt_dotcsv = pool.submit(_fetch_xml_feed, "https://www.youtube.com/feeds/videos.xml?channel_id=UCyANQmCzCZLC51giixF3Jww", "YouTube · DotCSV", "free_models", 2, "YouTube")
-        f_yt_midu = pool.submit(_fetch_xml_feed, "https://www.youtube.com/feeds/videos.xml?channel_id=UC8Leimhzds1dW5DbkUStnIQ", "YouTube · Midudev", "coding_agents", 2, "YouTube")
-        f_yt_fire = pool.submit(_fetch_xml_feed, "https://www.youtube.com/feeds/videos.xml?channel_id=UCsBjURrPoezykLs9EqgamOA", "YouTube · Fireship", "github_builds", 2, "YouTube")
-        f_yt_wolfe = pool.submit(_fetch_xml_feed, "https://www.youtube.com/feeds/videos.xml?channel_id=UChpleBmo18P08aKCIgti38g", "YouTube · Matt Wolfe", "genai_marketing", 2, "YouTube")
+        yt_channels = youtube_channels.all_channels()[:14]
+        yt_futures = [pool.submit(_fetch_youtube_channel, ch) for ch in yt_channels]
         f_gh = pool.submit(_fetch_github_ai_builds)
         f_ol = pool.submit(_fetch_ollama_library)
         f_selva_rel = pool.submit(_fetch_xml_feed, "https://github.com/nelsonSVG/selva-api/releases.atom", "Selva API · Releases", "coding_agents", 2, "GitHub")
@@ -994,7 +1119,9 @@ def fetch_news(catalog: dict | None = None, force: bool = False) -> dict:
         ][:3]
         gizmodo_posts = f_gizmodo.result()
         reddit_posts = f_reddit_llama.result()
-        yt_posts = f_yt_dotcsv.result() + f_yt_midu.result() + f_yt_fire.result() + f_yt_wolfe.result()
+        yt_posts = []
+        for future in yt_futures:
+            yt_posts.extend(future.result())
         gh_builds = f_gh.result()
         ol_models, ol_err = f_ol.result()
         sh_posts = (f_selfhost.result() + f_reddit_sh.result()

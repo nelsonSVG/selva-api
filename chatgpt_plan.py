@@ -27,6 +27,10 @@ _pending = None
 _cipher = None
 
 
+class LimitReached(Exception):
+    """The plan's usage limit is exhausted; retry later, do not retry now."""
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -131,6 +135,7 @@ def start(port):
         # No access tokens, account hints or refresh tokens in the launch URL.
         subprocess.run(["/usr/bin/open", AUTH + "/authorize?" + urlencode(params)],
                        capture_output=True, check=True, timeout=10)
+        return _pending["uri"]
 
 
 def _identity(token, client, nonce):
@@ -312,6 +317,9 @@ def chunks(lines, alias):
             sent_text = True
             yield frame({"content":event["delta"]})
         elif kind in ("error","response.failed","response.incomplete"):
+            detail = json.dumps(event).lower()
+            if "usage limit" in detail or "rate limit" in detail or "too many requests" in detail:
+                raise LimitReached("Usage limit")
             raise ValueError("Incomplete Responses stream")
         elif kind == "response.completed":
             response = event["response"]

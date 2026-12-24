@@ -1,3 +1,12 @@
+.yt-row { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 6px; }
+.yt-row input { flex:1 1 280px; min-width:0; width:auto; }
+.yt-list { list-style:none; padding:0; margin:10px 0 0; display:grid; gap:8px; }
+.yt-list li { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:10px 12px; border:1px solid var(--line-soft); border-radius:10px; background:var(--surface-2); }
+.yt-list a { color:var(--accent-strong); text-decoration:none; font-weight:600; }
+.yt-list a:hover { text-decoration:underline; }
+.yt-list small { color:var(--muted); }
+.yt-list .ghost { padding:5px 10px; font-size:12px; }
+
 .plan-row {
   display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between;
   gap:16px; padding:18px 0; border-block:1px solid var(--line); margin-bottom:20px;
